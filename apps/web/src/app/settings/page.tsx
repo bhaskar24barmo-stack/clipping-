@@ -57,10 +57,10 @@ export default function SettingsPage() {
       fix: "Install FFmpeg on your FastAPI host and add to PATH",
     },
     {
-      label: "Faster-Whisper (Open Source)",
-      ok: Boolean(status?.capabilities.faster_whisper_available),
-      enables: "Free local speech-to-text with word timestamps",
-      fix: "Run `pip install faster-whisper` inside services/api/.venv",
+      label: "Gemini",
+      ok: Boolean(status?.capabilities.gemini_configured),
+      enables: "Audio transcription and multimodal video analysis",
+      fix: "Set GEMINI_API_KEY in services/api/.env",
     },
     {
       label: "OpenRouter",
@@ -69,16 +69,10 @@ export default function SettingsPage() {
       fix: "Set OPENROUTER_API_KEY in services/api/.env",
     },
     {
-      label: "NVIDIA API Catalog",
-      ok: Boolean(status?.capabilities.nvidia_configured),
-      enables: "Open-source Llama/Nemotron inference endpoint",
-      fix: "Set NVIDIA_API_KEY in services/api/.env",
-    },
-    {
-      label: "Gemini",
-      ok: Boolean(status?.capabilities.gemini_configured),
-      enables: "Multimodal audio transcription and LLM fallback",
-      fix: "Set GEMINI_API_KEY in services/api/.env",
+      label: "Novita",
+      ok: Boolean(status?.capabilities.novita_configured),
+      enables: "Fast open-weights LLM inference",
+      fix: "Set NOVITA_API_KEY in services/api/.env",
     },
   ];
 

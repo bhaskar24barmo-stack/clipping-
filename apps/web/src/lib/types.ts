@@ -73,11 +73,9 @@ export interface SystemStatus {
   capabilities: {
     ffmpeg_available: boolean;
     ffprobe_available: boolean;
-    faster_whisper_available?: boolean;
-    openrouter_configured: boolean;
-    nvidia_configured: boolean;
     gemini_configured?: boolean;
-    local_llm_configured?: boolean;
+    openrouter_configured: boolean;
+    novita_configured?: boolean;
     supabase_configured: boolean;
   };
 }

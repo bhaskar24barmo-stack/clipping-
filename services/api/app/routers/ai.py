@@ -440,6 +440,11 @@ async def run_auto_pipeline(project_id: str, db: Session = Depends(get_db)):
         .first()
     )
     if editing and transcript and transcript.segments:
+        editing.state_snapshot = {
+            "zoomFx": 1.08,
+            "vignetteFx": True,
+            "grainFx": False,
+        }
         db.query(CaptionSegment).filter(CaptionSegment.editing_project_id == editing.id).delete()
         for seg in transcript.segments:
             s_start = float(seg.get("start", 0.0))

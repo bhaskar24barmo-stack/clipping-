@@ -16,6 +16,7 @@ def test_health_and_system_status():
         assert "ffmpeg_available" in data["capabilities"]
         assert "openrouter_configured" in data["capabilities"]
         assert "gemini_configured" in data["capabilities"]
+        assert "novita_configured" in data["capabilities"]
 
         styles_res = client.get("/api/system/styles")
         assert styles_res.status_code == 200

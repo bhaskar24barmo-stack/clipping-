@@ -148,6 +148,10 @@ function EditorWorkspace() {
       setDuration(Math.max(10, state.duration_seconds || 30));
       setTracks(state.tracks);
       setCaptions(state.captions);
+      const snap = state.state_snapshot || {};
+      if (typeof snap.zoomFx === "number") setZoomFx(snap.zoomFx);
+      if (typeof snap.vignetteFx === "boolean") setVignetteFx(snap.vignetteFx);
+      if (typeof snap.grainFx === "boolean") setGrainFx(snap.grainFx);
       setHistory([]);
       setFuture([]);
       setPlayhead(0);
@@ -285,13 +289,14 @@ function EditorWorkspace() {
         duration_seconds: duration,
         tracks,
         captions,
+        state_snapshot: { zoomFx, vignetteFx, grainFx },
       });
       setDirty(false);
       setSaveState("saved");
     } catch {
       setSaveState("failed");
     }
-  }, [selectedProjectId, aspectRatio, styleSlug, duration, tracks, captions]);
+  }, [selectedProjectId, aspectRatio, styleSlug, duration, tracks, captions, zoomFx, vignetteFx, grainFx]);
 
   useEffect(() => {
     if (!dirty || !selectedProjectId) return;

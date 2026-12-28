@@ -1,4 +1,3 @@
-import importlib.util
 import shutil
 from pathlib import Path
 from typing import List
@@ -19,16 +18,15 @@ class Settings(BaseSettings):
     MAX_UPLOAD_SIZE_MB: int = 2048
     CORS_ORIGINS: str = "http://localhost:3000"
 
-    # Optional external & open-source AI integrations (OpenAI removed)
+    # Optional Supabase
     SUPABASE_URL: str = ""
     SUPABASE_ANON_KEY: str = ""
     SUPABASE_SERVICE_ROLE_KEY: str = ""
-    OPENROUTER_API_KEY: str = ""
-    NVIDIA_API_KEY: str = ""
+
+    # Strictly 3 AI Providers: Gemini, OpenRouter, Novita
     GEMINI_API_KEY: str = ""
-    LOCAL_LLM_BASE_URL: str = ""
-    LOCAL_LLM_MODEL: str = "llama3.1"
-    WHISPER_MODEL: str = "base"
+    OPENROUTER_API_KEY: str = ""
+    NOVITA_API_KEY: str = ""
 
     @property
     def cors_origins_list(self) -> List[str]:
@@ -48,11 +46,9 @@ class Settings(BaseSettings):
         return {
             "ffmpeg_available": shutil.which("ffmpeg") is not None,
             "ffprobe_available": shutil.which("ffprobe") is not None,
-            "faster_whisper_available": importlib.util.find_spec("faster_whisper") is not None,
-            "openrouter_configured": bool(self.OPENROUTER_API_KEY),
-            "nvidia_configured": bool(self.NVIDIA_API_KEY),
             "gemini_configured": bool(self.GEMINI_API_KEY),
-            "local_llm_configured": bool(self.LOCAL_LLM_BASE_URL),
+            "openrouter_configured": bool(self.OPENROUTER_API_KEY),
+            "novita_configured": bool(self.NOVITA_API_KEY),
             "supabase_configured": bool(self.SUPABASE_URL and self.SUPABASE_ANON_KEY),
         }
 
