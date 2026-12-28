@@ -430,6 +430,41 @@ function ClipperWorkspace() {
                           {Math.round(c.end_seconds - c.start_seconds)}s) · Score{" "}
                           <span className="text-lime">{Math.round(c.intelligence_score)}</span>
                         </p>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[10px]">
+                          <span className="text-muted">Trim:</span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setCandidates((prev) =>
+                                prev.map((x) =>
+                                  x.id === c.id
+                                    ? { ...x, start_seconds: Math.max(0, x.start_seconds - 1) }
+                                    : x
+                                )
+                              );
+                            }}
+                            className="rounded border border-line bg-canvas px-1.5 py-0.5 font-mono text-muted hover:text-ink"
+                          >
+                            Start -1s
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setCandidates((prev) =>
+                                prev.map((x) =>
+                                  x.id === c.id
+                                    ? { ...x, end_seconds: x.end_seconds + 1 }
+                                    : x
+                                )
+                              );
+                            }}
+                            className="rounded border border-line bg-canvas px-1.5 py-0.5 font-mono text-muted hover:text-ink"
+                          >
+                            End +1s
+                          </button>
+                        </div>
                       </div>
                       <div className="flex items-center gap-1.5">
                         <Button

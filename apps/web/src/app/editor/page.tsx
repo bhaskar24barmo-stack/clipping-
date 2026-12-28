@@ -63,6 +63,13 @@ const CAPTION_PRESETS = [
   "scale-emphasis",
 ];
 
+const CLIP_TEMPLATES = [
+  { id: "podcast-hook", name: "Podcast Hook", style: "cinematic", caption: "pop", zoom: 1.08 },
+  { id: "founder-story", name: "Founder Story", style: "documentary", caption: "fade", zoom: 1.04 },
+  { id: "key-takeaway", name: "Key Takeaway", style: "educational", caption: "highlight", zoom: 1.1 },
+  { id: "kinetic-social", name: "Kinetic Social", style: "social-creator", caption: "bounce", zoom: 1.14 },
+];
+
 function EditorWorkspace() {
   const searchParams = useSearchParams();
   const initialProjectId = searchParams.get("projectId") || "";
@@ -78,6 +85,9 @@ function EditorWorkspace() {
   const [rightOpen, setRightOpen] = useState(true);
   const [timelineHeight, setTimelineHeight] = useState(280);
   const [safeGuides, setSafeGuides] = useState(false);
+  const [zoomFx, setZoomFx] = useState<number>(1);
+  const [vignetteFx, setVignetteFx] = useState(false);
+  const [grainFx, setGrainFx] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   const [aspectRatio, setAspectRatio] = useState("9:16");
@@ -708,25 +718,53 @@ function EditorWorkspace() {
                   </Button>
                 )}
                 {leftTab === "Styles" && (
-                  <div className="space-y-2">
-                    {styles.map((s) => (
-                      <button
-                        key={s.id}
-                        type="button"
-                        onClick={() => {
-                          setStyleSlug(s.slug);
-                          setDirty(true);
-                        }}
-                        className={`w-full rounded-control border p-2.5 text-left ${
-                          styleSlug === s.slug ? "border-lime bg-raised" : "border-line bg-canvas"
-                        }`}
-                      >
-                        <div className="font-medium text-ink">{s.name}</div>
-                        <div className="mt-1 inline-block rounded bg-black/80 px-2 py-0.5 text-[10px] text-lime">
-                          Sample caption preview
-                        </div>
-                      </button>
-                    ))}
+                  <div className="space-y-3">
+                    <div>
+                      <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted">
+                        Clip Templates
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {CLIP_TEMPLATES.map((tpl) => (
+                          <button
+                            key={tpl.id}
+                            type="button"
+                            onClick={() => {
+                              setStyleSlug(tpl.style);
+                              setZoomFx(tpl.zoom);
+                              const nextCaps = captions.map((c) => ({
+                                ...c,
+                                animation_preset: tpl.caption,
+                              }));
+                              pushHistory(tracks, nextCaps);
+                            }}
+                            className="rounded-control border border-line bg-canvas p-2 text-left transition-colors hover:border-lime/60"
+                          >
+                            <div className="text-[11px] font-medium text-ink">{tpl.name}</div>
+                            <div className="font-mono text-[10px] text-lime">{tpl.zoom}x · {tpl.caption}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="space-y-2 border-t border-line pt-2">
+                      {styles.map((s) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => {
+                            setStyleSlug(s.slug);
+                            setDirty(true);
+                          }}
+                          className={`w-full rounded-control border p-2.5 text-left ${
+                            styleSlug === s.slug ? "border-lime bg-raised" : "border-line bg-canvas"
+                          }`}
+                        >
+                          <div className="font-medium text-ink">{s.name}</div>
+                          <div className="mt-1 inline-block rounded bg-black/80 px-2 py-0.5 text-[10px] text-lime">
+                            Sample caption preview
+                          </div>
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
                 {leftTab === "Brand" && (
@@ -780,9 +818,10 @@ function EditorWorkspace() {
                     onEnded={() => setPlaying(false)}
                     style={{
                       opacity: selectedTrackItem?.opacity ?? 1,
-                      transform: `scale(${selectedTrackItem?.scale ?? 1}) rotate(${
+                      transform: `scale(${((selectedTrackItem?.scale ?? 1) * zoomFx).toFixed(2)}) rotate(${
                         selectedTrackItem?.rotation ?? 0
                       }deg)`,
+                      transition: "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)",
                     }}
                     className="h-full w-full object-cover"
                   />
@@ -796,6 +835,13 @@ function EditorWorkspace() {
                 {safeGuides && (
                   <div className="pointer-events-none absolute inset-4 border border-dashed border-lime/50" />
                 )}
+                {vignetteFx && (
+                  <div
+                    className="pointer-events-none absolute inset-0"
+                    style={{ boxShadow: "inset 0 0 64px rgba(0,0,0,0.72)" }}
+                  />
+                )}
+                {grainFx && <div className="film-grain pointer-events-none absolute inset-0" />}
 
                 {activeCaption && (
                   <div
@@ -861,7 +907,54 @@ function EditorWorkspace() {
 
               <div className="flex-1 overflow-y-auto p-3 text-xs">
                 {rightTab === "properties" ? (
-                  !selectedTrackItem ? (
+                  <div className="space-y-4">
+                    <div className="space-y-2 rounded-control border border-line bg-canvas p-2.5">
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-muted">
+                        Zoom & Visual Effects
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {[
+                          ["1.0x Off", 1],
+                          ["1.08x Punch", 1.08],
+                          ["1.14x Tight", 1.14],
+                          ["1.20x Macro", 1.2],
+                        ].map(([label, val]) => (
+                          <button
+                            key={String(label)}
+                            type="button"
+                            onClick={() => setZoomFx(Number(val))}
+                            className={`rounded-[4px] border px-2 py-1 font-mono text-[10px] ${
+                              zoomFx === val
+                                ? "border-lime bg-lime/10 text-lime"
+                                : "border-line bg-panel text-muted hover:text-ink"
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setVignetteFx((v) => !v)}
+                          className={`flex-1 rounded-[4px] border py-1 text-[10px] ${
+                            vignetteFx ? "border-lime text-lime" : "border-line text-muted"
+                          }`}
+                        >
+                          Vignette
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setGrainFx((g) => !g)}
+                          className={`flex-1 rounded-[4px] border py-1 text-[10px] ${
+                            grainFx ? "border-lime text-lime" : "border-line text-muted"
+                          }`}
+                        >
+                          Film Grain
+                        </button>
+                      </div>
+                    </div>
+                  {!selectedTrackItem ? (
                     <p className="text-muted">Select an item on the timeline to inspect.</p>
                   ) : (
                     <div className="space-y-3">
@@ -941,7 +1034,8 @@ function EditorWorkspace() {
                         />
                       </div>
                     </div>
-                  )
+                  )}
+                  </div>
                 ) : (
                   <div className="space-y-3">
                     <form onSubmit={handleAskDirector} className="space-y-2">
