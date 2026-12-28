@@ -4,6 +4,8 @@
 
 AI-powered video clipping and creative production studio built with **Next.js (TypeScript + Tailwind CSS)** and **Python FastAPI**.
 
+- **Figma Design File**: [BARMO Clip Studio — The Cutting Room](https://www.figma.com/design/h0dBnCu6Q6ss9jONgJTOe5)
+
 ## Architecture
 
 - `apps/web`: Next.js App Router frontend (dark creative-studio UI, 10-section navigation, Video Import with progress & cancellation, AI Clipper, 4-panel Multitrack Video Editor, Motion Studio, Brand Studio, Templates, Media Library, Export History, Settings).
