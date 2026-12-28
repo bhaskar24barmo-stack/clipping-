@@ -1,0 +1,126 @@
+import base64
+import json
+from pathlib import Path
+from typing import Any, Dict, Optional
+import httpx
+from fastapi import HTTPException
+from app.core.config import settings
+
+
+def get_active_llm_provider() -> tuple[str, str, str]:
+    """Returns (provider_name, base_url, api_key) or raises 503 if none configured."""
+    if settings.OPENROUTER_API_KEY:
+        return ("openrouter", "https://openrouter.ai/api/v1/chat/completions", settings.OPENROUTER_API_KEY)
+    if settings.GEMINI_API_KEY:
+        return ("gemini", "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent", settings.GEMINI_API_KEY)
+    if settings.NVIDIA_API_KEY:
+        return ("nvidia", "https://integrate.api.nvidia.com/v1/chat/completions", settings.NVIDIA_API_KEY)
+    if settings.OPENAI_API_KEY:
+        return ("openai", "https://api.openai.com/v1/chat/completions", settings.OPENAI_API_KEY)
+    raise HTTPException(
+        status_code=503,
+        detail="No AI LLM provider key configured. Set OPENROUTER_API_KEY, GEMINI_API_KEY, NVIDIA_API_KEY, or OPENAI_API_KEY in services/api/.env.",
+    )
+
+
+async def transcribe_with_whisper(audio_path: Path, language: Optional[str] = None) -> Dict[str, Any]:
+    if settings.OPENAI_API_KEY:
+        url = "https://api.openai.com/v1/audio/transcriptions"
+        headers = {"Authorization": f"Bearer {settings.OPENAI_API_KEY}"}
+        data: Dict[str, Any] = {
+            "model": settings.WHISPER_MODEL,
+            "response_format": "verbose_json",
+            "timestamp_granularities[]": ["segment", "word"],
+        }
+        if language:
+            data["language"] = language
+
+        async with httpx.AsyncClient(timeout=300.0) as client:
+            with audio_path.open("rb") as f:
+                files = {"file": (audio_path.name, f, "audio/wav")}
+                res = await client.post(url, headers=headers, data=data, files=files)
+        if res.status_code >= 400:
+            raise HTTPException(status_code=502, detail=f"Whisper API error: {res.text[:300]}")
+        return res.json()
+
+    if settings.GEMINI_API_KEY:
+        audio_b64 = base64.b64encode(audio_path.read_bytes()).decode("ascii")
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={settings.GEMINI_API_KEY}"
+        prompt = (
+            "Transcribe this audio accurately with timestamps. Return strict JSON with keys: "
+            "'language' (ISO code), 'text' (full transcript), and 'segments' (array of {start, end, text})."
+        )
+        if language:
+            prompt += f" Expected language: {language}."
+        payload = {
+            "contents": [
+                {
+                    "parts": [
+                        {"text": prompt},
+                        {"inline_data": {"mime_type": "audio/wav", "data": audio_b64}},
+                    ]
+                }
+            ],
+            "generationConfig": {"responseMimeType": "application/json"},
+        }
+        async with httpx.AsyncClient(timeout=300.0) as client:
+            res = await client.post(url, json=payload)
+        if res.status_code >= 400:
+            raise HTTPException(status_code=502, detail=f"Gemini transcription error: {res.text[:300]}")
+        raw_text = res.json()["candidates"][0]["content"]["parts"][0]["text"]
+        return json.loads(raw_text)
+
+    raise HTTPException(
+        status_code=503,
+        detail="Transcription requires OPENAI_API_KEY (Whisper) or GEMINI_API_KEY in services/api/.env.",
+    )
+
+
+async def llm_structured_json(system_prompt: str, user_prompt: str, model: Optional[str] = None) -> Dict[str, Any]:
+    provider, url, api_key = get_active_llm_provider()
+
+    if provider == "gemini":
+        payload = {
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"parts": [{"text": user_prompt}]}],
+            "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"},
+        }
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            res = await client.post(f"{url}?key={api_key}", json=payload)
+        if res.status_code >= 400:
+            raise HTTPException(status_code=502, detail=f"Gemini API error: {res.text[:300]}")
+        content = res.json()["candidates"][0]["content"]["parts"][0]["text"]
+        return json.loads(content)
+
+    chosen_model = model or (
+        "google/gemini-2.0-flash-001"
+        if provider == "openrouter"
+        else "meta/llama-3.1-70b-instruct"
+        if provider == "nvidia"
+        else "gpt-4o-mini"
+    )
+
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "model": chosen_model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        "temperature": 0.2,
+        "response_format": {"type": "json_object"},
+    }
+
+    async with httpx.AsyncClient(timeout=120.0) as client:
+        res = await client.post(url, headers=headers, json=payload)
+    if res.status_code >= 400:
+        raise HTTPException(status_code=502, detail=f"{provider} API error: {res.text[:300]}")
+
+    content = res.json()["choices"][0]["message"]["content"]
+    try:
+        return json.loads(content)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=502, detail=f"AI provider returned invalid JSON: {exc}") from exc
