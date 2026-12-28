@@ -24,7 +24,7 @@ import { Input } from "@/components/ui/Input";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Tabs } from "@/components/ui/Tabs";
 import { api, mediaUrl } from "@/lib/api";
-import { formatDuration } from "@/lib/format";
+import { extractYouTubeId, formatDuration } from "@/lib/format";
 import { ClipCandidate, Project, Transcript } from "@/lib/types";
 
 function ClipperWorkspace() {
@@ -170,6 +170,7 @@ function ClipperWorkspace() {
     primaryAsset && primaryAsset.mime_type !== "video/external"
       ? mediaUrl(primaryAsset.file_url)
       : null;
+  const ytId = extractYouTubeId(currentProject?.source_url);
   const duration = currentProject?.duration_seconds || 1;
 
   const filteredSegments = (transcript?.segments || []).filter((s) =>
@@ -249,6 +250,14 @@ function ClipperWorkspace() {
               controls
               onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
               className="aspect-video max-h-[340px] w-full rounded-control bg-black"
+            />
+          ) : ytId ? (
+            <iframe
+              src={`https://www.youtube.com/embed/${ytId}`}
+              title={currentProject?.name || "YouTube preview"}
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+              allowFullScreen
+              className="aspect-video max-h-[340px] w-full rounded-control border-0 bg-black"
             />
           ) : (
             <div className="flex aspect-video max-h-[240px] w-full flex-col items-center justify-center rounded-control border border-dashed border-line bg-canvas text-muted">

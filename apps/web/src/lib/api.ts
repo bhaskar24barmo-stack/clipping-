@@ -1,4 +1,5 @@
 import { extractYouTubeId } from "./format";
+import { isSupabaseConfigured, supabaseRest } from "./supabase";
 import {
   BrandProfile,
   ClipCandidate,
@@ -12,8 +13,18 @@ import {
   Transcript,
 } from "./types";
 
-export const API_BASE =
+export const DEFAULT_API_BASE =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") || "http://localhost:8000";
+
+export function getApiBase(): string {
+  if (typeof window !== "undefined") {
+    const override = localStorage.getItem("barmo_api_url_override")?.trim();
+    if (override) return override.replace(/\/$/, "");
+  }
+  return DEFAULT_API_BASE;
+}
+
+export const API_BASE = DEFAULT_API_BASE;
 
 const LOCAL_PROJECTS_KEY = "barmo_local_projects_v1";
 const LOCAL_EDITOR_KEY = "barmo_local_editor_v1";
@@ -49,18 +60,25 @@ function writeLocalProjects(projects: Project[]) {
 export function mediaUrl(path: string | null | undefined): string | null {
   if (!path) return null;
   if (path.startsWith("http") || path.startsWith("blob:") || path.startsWith("data:")) return path;
-  return `${API_BASE}${path}`;
+  return `${getApiBase()}${path}`;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers || {}),
-    },
-    cache: "no-store",
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${getApiBase()}${path}`, {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        ...(init?.headers || {}),
+      },
+      cache: "no-store",
+    });
+  } catch {
+    throw new Error(
+      "Processing backend (FastAPI + FFmpeg) is offline. Run services/api locally on port 8000 or set NEXT_PUBLIC_API_URL."
+    );
+  }
 
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
@@ -117,6 +135,16 @@ export const api = {
     try {
       return await request<Project[]>("/api/projects");
     } catch {
+      if (isSupabaseConfigured()) {
+        try {
+          const rows = await supabaseRest<Project[]>(
+            "projects?select=*,media_assets(*)&order=updated_at.desc"
+          );
+          return rows.map((r) => ({ ...r, media_assets: r.media_assets || [] }));
+        } catch {
+          // fall back to localStorage if Supabase tables are not created yet
+        }
+      }
       return readLocalProjects();
     }
   },
@@ -124,6 +152,16 @@ export const api = {
     try {
       return await request<Project>(`/api/projects/${id}`);
     } catch {
+      if (isSupabaseConfigured()) {
+        try {
+          const rows = await supabaseRest<Project[]>(
+            `projects?id=eq.${encodeURIComponent(id)}&select=*,media_assets(*)`
+          );
+          if (rows[0]) return { ...rows[0], media_assets: rows[0].media_assets || [] };
+        } catch {
+          // ignore
+        }
+      }
       const found = readLocalProjects().find((p) => p.id === id);
       if (!found) throw new Error("Project not found.");
       return found;
@@ -141,6 +179,23 @@ export const api = {
         body: JSON.stringify(payload),
       });
     } catch {
+      if (isSupabaseConfigured()) {
+        try {
+          const created = await supabaseRest<Project[]>("projects", {
+            method: "POST",
+            body: JSON.stringify({
+              name: payload.name,
+              description: payload.description || null,
+              aspect_ratio: payload.aspect_ratio || "9:16",
+              active_style_slug: payload.active_style_slug || "cinematic",
+              status: "draft",
+            }),
+          });
+          if (created[0]) return { ...created[0], media_assets: [] };
+        } catch {
+          // fall back to localStorage
+        }
+      }
       const now = new Date().toISOString();
       const proj: Project = {
         id: `local-${Date.now()}`,
@@ -167,6 +222,15 @@ export const api = {
     try {
       await request<void>(`/api/projects/${id}`, { method: "DELETE" });
     } catch {
+      if (isSupabaseConfigured()) {
+        try {
+          await supabaseRest<void>(`projects?id=eq.${encodeURIComponent(id)}`, {
+            method: "DELETE",
+          });
+        } catch {
+          // ignore
+        }
+      }
       writeLocalProjects(readLocalProjects().filter((p) => p.id !== id));
     }
   },
@@ -468,7 +532,7 @@ export function uploadVideoWithProgress(
 ): Promise<MediaAsset> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", `${API_BASE}/api/media/upload`);
+    xhr.open("POST", `${getApiBase()}/api/media/upload`);
 
     if (signal) {
       if (signal.aborted) {
