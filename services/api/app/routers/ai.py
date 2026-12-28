@@ -401,3 +401,69 @@ async def project_ai_assistant(
         "action": action,
         "executed_actions": executed_actions,
     }
+
+
+@router.post("/projects/{project_id}/auto-pipeline")
+async def run_auto_pipeline(project_id: str, db: Session = Depends(get_db)):
+    """End-to-end pipeline: Transcribe -> Discover Clips -> Approve Top Clip -> Populate Editor with Captions & Style."""
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found.")
+
+    transcript = (
+        db.query(Transcript)
+        .filter(Transcript.project_id == project_id)
+        .order_by(Transcript.created_at.desc())
+        .first()
+    )
+    if not transcript:
+        await transcribe_project(project_id, TranscribeRequest(), db)
+        transcript = (
+            db.query(Transcript)
+            .filter(Transcript.project_id == project_id)
+            .order_by(Transcript.created_at.desc())
+            .first()
+        )
+
+    candidates = await discover_clips(project_id, db)
+    if not candidates:
+        raise HTTPException(status_code=422, detail="AI did not find any candidate clips.")
+
+    top = candidates[0]
+    decide_candidate(top["id"], CandidateDecision(status="approved"), db)
+
+    # Sync transcript segments into CaptionSegment for the newly created EditingProject
+    editing = (
+        db.query(EditingProject)
+        .filter(EditingProject.project_id == project_id)
+        .order_by(EditingProject.updated_at.desc())
+        .first()
+    )
+    if editing and transcript and transcript.segments:
+        db.query(CaptionSegment).filter(CaptionSegment.editing_project_id == editing.id).delete()
+        for seg in transcript.segments:
+            s_start = float(seg.get("start", 0.0))
+            s_end = float(seg.get("end", 0.0))
+            if s_end >= top["start_seconds"] and s_start <= top["end_seconds"]:
+                text = str(seg.get("text", "")).strip()
+                if text:
+                    db.add(
+                        CaptionSegment(
+                            editing_project_id=editing.id,
+                            start_seconds=max(0.0, s_start - top["start_seconds"]),
+                            end_seconds=max(0.5, s_end - top["start_seconds"]),
+                            text=text,
+                            animation_preset="pop",
+                            style_config={"color": "#ffffff", "fontSize": 22},
+                        )
+                    )
+        db.commit()
+
+    project.status = "ready"
+    db.commit()
+    return {
+        "project_id": project_id,
+        "approved_clip": top,
+        "editing_project_id": editing.id if editing else None,
+        "candidates_count": len(candidates),
+    }

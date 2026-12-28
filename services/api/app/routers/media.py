@@ -1,7 +1,12 @@
+import uuid
+from pathlib import Path
 from urllib.parse import urlparse
+import aiofiles
+import httpx
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
+from app.core.config import settings
 from app.db.database import get_db
 from app.db.models import MediaAsset, Project
 from app.routers.projects import serialize_media
@@ -93,7 +98,7 @@ def upload_media_thumbnail(
 
 
 @router.post("/external", response_model=MediaAssetOut, status_code=201)
-def register_external_source(payload: ExternalSourceRegister, db: Session = Depends(get_db)):
+async def register_external_source(payload: ExternalSourceRegister, db: Session = Depends(get_db)):
     if not payload.authorized_confirmation:
         raise HTTPException(
             status_code=400,
@@ -111,14 +116,55 @@ def register_external_source(payload: ExternalSourceRegister, db: Session = Depe
     project.source_url = payload.source_url
     project.status = "uploaded"
 
+    # Attempt direct authorized media stream download (no DRM/platform bypass)
+    storage_rel = payload.source_url
+    mime_type = "video/external"
+    file_size = 0
+    meta_extra = {"external_url": payload.source_url, "authorized": True, "downloaded": False}
+
+    try:
+        async with httpx.AsyncClient(follow_redirects=True, timeout=60.0) as client:
+            async with client.stream("GET", payload.source_url) as resp:
+                ctype = (resp.headers.get("content-type") or "").lower()
+                if resp.status_code == 200 and ctype.startswith("video/"):
+                    ext = Path(parsed.path).suffix.lower()
+                    if ext not in (".mp4", ".mov", ".webm", ".mkv", ".m4v"):
+                        ext = ".mp4"
+                    rel_dir = Path("projects") / project.id / "media"
+                    target_dir = (settings.storage_path / rel_dir).resolve()
+                    target_dir.mkdir(parents=True, exist_ok=True)
+                    file_id = str(uuid.uuid4())
+                    target_path = target_dir / f"{file_id}{ext}"
+
+                    total = 0
+                    async with aiofiles.open(target_path, "wb") as out:
+                        async for chunk in resp.aiter_bytes(1024 * 512):
+                            total += len(chunk)
+                            if total > settings.max_upload_bytes:
+                                await out.close()
+                                target_path.unlink(missing_ok=True)
+                                raise HTTPException(status_code=413, detail="Remote video exceeds max upload size.")
+                            await out.write(chunk)
+
+                    if total > 0:
+                        storage_rel = str(rel_dir / f"{file_id}{ext}").replace("\\", "/")
+                        mime_type = ctype.split(";")[0]
+                        file_size = total
+                        meta_extra["downloaded"] = True
+    except HTTPException:
+        raise
+    except Exception:
+        # Keep as external_url reference if remote stream is not a direct video file
+        pass
+
     asset = MediaAsset(
         project_id=project.id,
-        original_filename=payload.title or parsed.netloc,
-        storage_path=payload.source_url,
-        mime_type="video/external",
-        file_size_bytes=0,
+        original_filename=payload.title or Path(parsed.path).name or parsed.netloc,
+        storage_path=storage_rel,
+        mime_type=mime_type,
+        file_size_bytes=file_size,
         asset_role="source",
-        metadata_json={"external_url": payload.source_url, "authorized": True},
+        metadata_json=meta_extra,
     )
     db.add(asset)
     db.commit()

@@ -1,7 +1,8 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { AlertCircle, CheckCircle2, Film, Link2, RotateCcw, UploadCloud } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { AlertCircle, CheckCircle2, Film, Link2, RotateCcw, Sparkles, UploadCloud } from "lucide-react";
 import { api, uploadVideoWithProgress } from "@/lib/api";
 import { extractBrowserVideoMetadata, formatBytes, formatDuration } from "@/lib/format";
 import { Project } from "@/lib/types";
@@ -21,7 +22,9 @@ interface UploadModalProps {
 }
 
 export function UploadModal({ open, onClose, onCreated }: UploadModalProps) {
+  const router = useRouter();
   const [tab, setTab] = useState<"file" | "external">("file");
+  const [autoClip, setAutoClip] = useState(true);
   const [name, setName] = useState("");
   const [aspectRatio, setAspectRatio] = useState("9:16");
   const [styleSlug, setStyleSlug] = useState("cinematic");
@@ -117,7 +120,18 @@ export function UploadModal({ open, onClose, onCreated }: UploadModalProps) {
         });
         const refreshed = await api.getProject(project.id);
         onCreated(refreshed);
+        if (autoClip) {
+          try {
+            await api.autoPipeline(project.id);
+            handleClose();
+            router.push(`/editor?projectId=${project.id}`);
+            return;
+          } catch {
+            // Fall through to project page if backend AI/FFmpeg is not configured
+          }
+        }
         handleClose();
+        router.push(`/projects/${project.id}`);
       } catch (err) {
         setError(err instanceof Error ? err.message : "Failed to register external source.");
         setUploading(false);
@@ -162,7 +176,18 @@ export function UploadModal({ open, onClose, onCreated }: UploadModalProps) {
 
       const refreshed = await api.getProject(project.id);
       onCreated(refreshed);
+      if (autoClip && file) {
+        try {
+          await api.autoPipeline(project.id);
+          handleClose();
+          router.push(`/editor?projectId=${project.id}`);
+          return;
+        } catch {
+          // Fall through if backend AI/FFmpeg is not configured
+        }
+      }
       handleClose();
+      if (file) router.push(`/projects/${project.id}`);
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
         setError("Upload cancelled.");
@@ -371,6 +396,17 @@ export function UploadModal({ open, onClose, onCreated }: UploadModalProps) {
             )}
           </div>
         )}
+
+        <label className="flex items-center gap-2 rounded-control border border-line bg-canvas px-3 py-2 text-xs text-ink">
+          <input
+            type="checkbox"
+            checked={autoClip}
+            onChange={(e) => setAutoClip(e.target.checked)}
+            className="rounded border-line accent-lime"
+          />
+          <Sparkles className="h-3.5 w-3.5 text-lime" />
+          <span>Auto-analyze, find best clip, apply captions & open Editor</span>
+        </label>
 
         <div className="flex items-center justify-end gap-2 border-t border-line pt-4">
           {uploading && (

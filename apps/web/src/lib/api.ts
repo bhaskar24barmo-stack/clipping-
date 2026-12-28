@@ -294,6 +294,15 @@ export const api = {
     request<ClipCandidate[]>(`/api/ai/projects/${projectId}/discover-clips`, {
       method: "POST",
     }),
+  autoPipeline: (projectId: string) =>
+    request<{
+      project_id: string;
+      approved_clip: ClipCandidate;
+      editing_project_id: string | null;
+      candidates_count: number;
+    }>(`/api/ai/projects/${projectId}/auto-pipeline`, {
+      method: "POST",
+    }),
   decideCandidate: async (candidateId: string, status: "approved" | "rejected" | "suggested") => {
     try {
       return await request<{ id: string; status: string }>(`/api/ai/candidates/${candidateId}`, {
