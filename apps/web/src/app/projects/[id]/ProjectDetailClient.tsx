@@ -9,7 +9,7 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { Button } from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { api, mediaUrl, uploadVideoWithProgress } from "@/lib/api";
-import { extractBrowserVideoMetadata, formatBytes, formatDuration } from "@/lib/format";
+import { extractBrowserVideoMetadata, extractYouTubeId, formatBytes, formatDuration } from "@/lib/format";
 import { Project } from "@/lib/types";
 
 const STAGES = ["Upload", "Transcribe", "Find clips", "Approve", "Edit", "Export"];
@@ -82,6 +82,7 @@ export function ProjectDetailClient() {
     primaryAsset && primaryAsset.mime_type !== "video/external"
       ? mediaUrl(primaryAsset.file_url)
       : null;
+  const ytId = extractYouTubeId(project?.source_url);
 
   const getNextStep = (p: Project) => {
     if (p.media_assets.length === 0) {
@@ -139,6 +140,14 @@ export function ProjectDetailClient() {
                   <video
                     src={videoSrc}
                     controls
+                    className="aspect-video w-full rounded-control bg-black"
+                  />
+                ) : ytId ? (
+                  <iframe
+                    src={`https://www.youtube.com/embed/${ytId}`}
+                    title={project.name}
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                    allowFullScreen
                     className="aspect-video w-full rounded-control bg-black"
                   />
                 ) : (

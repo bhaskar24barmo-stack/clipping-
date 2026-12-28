@@ -1,3 +1,4 @@
+import { extractYouTubeId } from "./format";
 import {
   BrandProfile,
   ClipCandidate,
@@ -14,9 +15,40 @@ import {
 export const API_BASE =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") || "http://localhost:8000";
 
+const LOCAL_PROJECTS_KEY = "barmo_local_projects_v1";
+const LOCAL_EDITOR_KEY = "barmo_local_editor_v1";
+
+const DEFAULT_STYLES: StylePreset[] = [
+  { id: "s1", slug: "cinematic", name: "Cinematic", category: "Storytelling", description: "Warm filmic grade, controlled dissolves, subtle zoom.", config: {}, is_system: true },
+  { id: "s2", slug: "motion-graphics", name: "Motion Graphics", category: "Dynamic", description: "Kinetic typography, pop captions, crisp cuts.", config: {}, is_system: true },
+  { id: "s3", slug: "minimal-professional", name: "Minimal Professional", category: "Corporate", description: "Clean neutral captions and balanced spacing.", config: {}, is_system: true },
+  { id: "s4", slug: "social-creator", name: "Social Creator", category: "Short-Form", description: "Fast-paced zooms and high-energy highlights.", config: {}, is_system: true },
+  { id: "s5", slug: "premium-brand", name: "Premium Brand", category: "Brand", description: "Consistent brand palette and watermark placement.", config: {}, is_system: true },
+  { id: "s6", slug: "documentary", name: "Documentary", category: "Editorial", description: "Story-focused pacing and contextual callouts.", config: {}, is_system: true },
+  { id: "s7", slug: "educational", name: "Educational", category: "Knowledge", description: "Highlighted keywords and structured hierarchy.", config: {}, is_system: true },
+];
+
+function readLocalProjects(): Project[] {
+  if (typeof window === "undefined") return [];
+  try {
+    return JSON.parse(localStorage.getItem(LOCAL_PROJECTS_KEY) || "[]") as Project[];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalProjects(projects: Project[]) {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(projects));
+  } catch {
+    // ignore quota errors
+  }
+}
+
 export function mediaUrl(path: string | null | undefined): string | null {
   if (!path) return null;
-  if (path.startsWith("http")) return path;
+  if (path.startsWith("http") || path.startsWith("blob:") || path.startsWith("data:")) return path;
   return `${API_BASE}${path}`;
 }
 
@@ -47,8 +79,20 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   systemStatus: () => request<SystemStatus>("/api/system/status"),
-  listStyles: () => request<StylePreset[]>("/api/system/styles"),
-  listBrands: () => request<BrandProfile[]>("/api/brands"),
+  listStyles: async () => {
+    try {
+      return await request<StylePreset[]>("/api/system/styles");
+    } catch {
+      return DEFAULT_STYLES;
+    }
+  },
+  listBrands: async () => {
+    try {
+      return await request<BrandProfile[]>("/api/brands");
+    } catch {
+      return [];
+    }
+  },
   createBrand: (payload: {
     name: string;
     primary_color: string;
@@ -69,33 +113,132 @@ export const api = {
       { method: "POST" }
     ),
 
-  listProjects: () => request<Project[]>("/api/projects"),
-  getProject: (id: string) => request<Project>(`/api/projects/${id}`),
-  createProject: (payload: {
+  listProjects: async () => {
+    try {
+      return await request<Project[]>("/api/projects");
+    } catch {
+      return readLocalProjects();
+    }
+  },
+  getProject: async (id: string) => {
+    try {
+      return await request<Project>(`/api/projects/${id}`);
+    } catch {
+      const found = readLocalProjects().find((p) => p.id === id);
+      if (!found) throw new Error("Project not found.");
+      return found;
+    }
+  },
+  createProject: async (payload: {
     name: string;
     description?: string;
     aspect_ratio?: string;
     active_style_slug?: string;
-  }) =>
-    request<Project>("/api/projects", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
-  deleteProject: (id: string) => request<void>(`/api/projects/${id}`, { method: "DELETE" }),
+  }) => {
+    try {
+      return await request<Project>("/api/projects", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      const now = new Date().toISOString();
+      const proj: Project = {
+        id: `local-${Date.now()}`,
+        name: payload.name,
+        description: payload.description || null,
+        source_type: "upload",
+        source_url: null,
+        status: "draft",
+        duration_seconds: null,
+        thumbnail_url: null,
+        aspect_ratio: payload.aspect_ratio || "9:16",
+        active_style_slug: payload.active_style_slug || "cinematic",
+        clips_count: 0,
+        exports_count: 0,
+        media_assets: [],
+        created_at: now,
+        updated_at: now,
+      };
+      writeLocalProjects([proj, ...readLocalProjects()]);
+      return proj;
+    }
+  },
+  deleteProject: async (id: string) => {
+    try {
+      await request<void>(`/api/projects/${id}`, { method: "DELETE" });
+    } catch {
+      writeLocalProjects(readLocalProjects().filter((p) => p.id !== id));
+    }
+  },
 
-  listMedia: () => request<MediaAsset[]>("/api/media"),
-  deleteMedia: (id: string) => request<void>(`/api/media/${id}`, { method: "DELETE" }),
-  registerExternalSource: (payload: {
+  listMedia: async () => {
+    try {
+      return await request<MediaAsset[]>("/api/media");
+    } catch {
+      return readLocalProjects().flatMap((p) => p.media_assets);
+    }
+  },
+  deleteMedia: async (id: string) => {
+    try {
+      await request<void>(`/api/media/${id}`, { method: "DELETE" });
+    } catch {
+      const updated = readLocalProjects().map((p) => ({
+        ...p,
+        media_assets: p.media_assets.filter((m) => m.id !== id),
+      }));
+      writeLocalProjects(updated);
+    }
+  },
+  registerExternalSource: async (payload: {
     project_id: string;
     source_url: string;
     title?: string;
     authorized_confirmation: boolean;
-  }) =>
-    request<MediaAsset>("/api/media/external", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
-  uploadThumbnail: (
+  }) => {
+    try {
+      return await request<MediaAsset>("/api/media/external", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      const now = new Date().toISOString();
+      const ytId = extractYouTubeId(payload.source_url);
+      const thumb = ytId ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg` : null;
+      const asset: MediaAsset = {
+        id: `media-${Date.now()}`,
+        project_id: payload.project_id,
+        original_filename: payload.title || payload.source_url,
+        mime_type: "video/external",
+        file_size_bytes: 0,
+        duration_seconds: null,
+        width: null,
+        height: null,
+        fps: null,
+        has_audio: true,
+        asset_role: "source",
+        thumbnail_url: thumb,
+        file_url: payload.source_url,
+        created_at: now,
+        updated_at: now,
+      };
+      const updated = readLocalProjects().map((p) =>
+        p.id === payload.project_id
+          ? {
+              ...p,
+              source_type: "external_url",
+              source_url: payload.source_url,
+              status: "uploaded" as const,
+              thumbnail_url: thumb || p.thumbnail_url,
+              media_assets: [asset, ...p.media_assets],
+              updated_at: now,
+            }
+          : p
+      );
+      writeLocalProjects(updated);
+      return asset;
+    }
+  },
+  uploadThumbnail: async (
     mediaId: string,
     payload: {
       data_url: string;
@@ -103,22 +246,50 @@ export const api = {
       width?: number;
       height?: number;
     }
-  ) =>
-    request<MediaAsset>(`/api/media/${mediaId}/thumbnail`, {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
+  ) => {
+    try {
+      return await request<MediaAsset>(`/api/media/${mediaId}/thumbnail`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      const updated = readLocalProjects().map((p) => {
+        const has = p.media_assets.some((m) => m.id === mediaId);
+        if (!has) return p;
+        return {
+          ...p,
+          thumbnail_url: payload.data_url,
+          duration_seconds: payload.duration_seconds ?? p.duration_seconds,
+          media_assets: p.media_assets.map((m) =>
+            m.id === mediaId ? { ...m, thumbnail_url: payload.data_url } : m
+          ),
+        };
+      });
+      writeLocalProjects(updated);
+      return updated.flatMap((p) => p.media_assets).find((m) => m.id === mediaId)!;
+    }
+  },
 
   // AI Clipper & Transcription
-  getTranscript: (projectId: string) =>
-    request<Transcript | null>(`/api/ai/projects/${projectId}/transcript`),
+  getTranscript: async (projectId: string) => {
+    try {
+      return await request<Transcript | null>(`/api/ai/projects/${projectId}/transcript`);
+    } catch {
+      return null;
+    }
+  },
   transcribeProject: (projectId: string, language?: string) =>
     request<Transcript>(`/api/ai/projects/${projectId}/transcribe`, {
       method: "POST",
       body: JSON.stringify({ language }),
     }),
-  listCandidates: (projectId: string) =>
-    request<ClipCandidate[]>(`/api/ai/projects/${projectId}/candidates`),
+  listCandidates: async (projectId: string) => {
+    try {
+      return await request<ClipCandidate[]>(`/api/ai/projects/${projectId}/candidates`);
+    } catch {
+      return [];
+    }
+  },
   discoverClips: (projectId: string) =>
     request<ClipCandidate[]>(`/api/ai/projects/${projectId}/discover-clips`, {
       method: "POST",
@@ -145,8 +316,53 @@ export const api = {
     }),
 
   // Editor & AI Director
-  getEditorState: (projectId: string) => request<EditorState>(`/api/editor/${projectId}`),
-  saveEditorState: (
+  getEditorState: async (projectId: string): Promise<EditorState> => {
+    try {
+      return await request<EditorState>(`/api/editor/${projectId}`);
+    } catch {
+      const saved =
+        typeof window !== "undefined"
+          ? localStorage.getItem(`${LOCAL_EDITOR_KEY}_${projectId}`)
+          : null;
+      if (saved) return JSON.parse(saved) as EditorState;
+      const proj = readLocalProjects().find((p) => p.id === projectId);
+      const dur = proj?.duration_seconds || 30;
+      return {
+        editing_project_id: `local-ed-${projectId}`,
+        project_id: projectId,
+        name: proj ? `${proj.name} — Edit` : "Studio Edit",
+        aspect_ratio: proj?.aspect_ratio || "9:16",
+        fps: 30,
+        duration_seconds: dur,
+        style_slug: proj?.active_style_slug || "cinematic",
+        state_snapshot: {},
+        tracks: [
+          {
+            id: "v1",
+            track_type: "video",
+            name: "V1 · Video",
+            order_index: 0,
+            is_muted: false,
+            is_locked: false,
+            items: [{ id: "v1-main", label: proj?.name || "Main Video", start: 0, duration: dur, opacity: 1, scale: 1 }],
+          },
+          {
+            id: "a1",
+            track_type: "audio",
+            name: "A1 · Audio",
+            order_index: 1,
+            is_muted: false,
+            is_locked: false,
+            items: [{ id: "a1-main", label: "Original Audio", start: 0, duration: dur, volume: 100 }],
+          },
+          { id: "c1", track_type: "caption", name: "C1 · Captions", order_index: 2, is_muted: false, is_locked: false, items: [] },
+          { id: "t1", track_type: "text", name: "T1 · Overlays", order_index: 3, is_muted: false, is_locked: false, items: [] },
+        ],
+        captions: [],
+      };
+    }
+  },
+  saveEditorState: async (
     projectId: string,
     payload: {
       aspect_ratio: string;
@@ -156,11 +372,31 @@ export const api = {
       captions: EditorState["captions"];
       state_snapshot?: Record<string, unknown>;
     }
-  ) =>
-    request<EditorState>(`/api/editor/${projectId}/state`, {
-      method: "PUT",
-      body: JSON.stringify(payload),
-    }),
+  ): Promise<EditorState> => {
+    try {
+      return await request<EditorState>(`/api/editor/${projectId}/state`, {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      const next: EditorState = {
+        editing_project_id: `local-ed-${projectId}`,
+        project_id: projectId,
+        name: "Studio Edit",
+        aspect_ratio: payload.aspect_ratio,
+        fps: 30,
+        duration_seconds: payload.duration_seconds,
+        style_slug: payload.style_slug,
+        state_snapshot: payload.state_snapshot || {},
+        tracks: payload.tracks,
+        captions: payload.captions,
+      };
+      if (typeof window !== "undefined") {
+        localStorage.setItem(`${LOCAL_EDITOR_KEY}_${projectId}`, JSON.stringify(next));
+      }
+      return next;
+    }
+  },
   runAIDirector: (
     projectId: string,
     payload: { instruction: string; current_style_slug: string; current_caption_preset: string }
@@ -185,12 +421,24 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  listRenderJobs: () => request<RenderJob[]>("/api/exports/jobs"),
+  listRenderJobs: async () => {
+    try {
+      return await request<RenderJob[]>("/api/exports/jobs");
+    } catch {
+      return [];
+    }
+  },
   cancelRenderJob: (jobId: string) =>
     request<{ id: string; status: string }>(`/api/exports/jobs/${jobId}/cancel`, {
       method: "POST",
     }),
-  listExports: () => request<ExportItem[]>("/api/exports"),
+  listExports: async () => {
+    try {
+      return await request<ExportItem[]>("/api/exports");
+    } catch {
+      return [];
+    }
+  },
 };
 
 export function uploadVideoWithProgress(
@@ -244,7 +492,42 @@ export function uploadVideoWithProgress(
       }
     };
 
-    xhr.onerror = () => reject(new Error("Network error during upload. Is the FastAPI server running?"));
+    xhr.onerror = () => {
+      // Fallback to local browser object URL so local preview & editing work even without backend
+      params.onProgress(100);
+      const now = new Date().toISOString();
+      const blobUrl = URL.createObjectURL(params.file);
+      const asset: MediaAsset = {
+        id: `local-media-${Date.now()}`,
+        project_id: params.projectId,
+        original_filename: params.file.name,
+        mime_type: params.file.type || "video/mp4",
+        file_size_bytes: params.file.size,
+        duration_seconds: params.durationSeconds ?? null,
+        width: params.width ?? null,
+        height: params.height ?? null,
+        fps: null,
+        has_audio: true,
+        asset_role: "source",
+        thumbnail_url: null,
+        file_url: blobUrl,
+        created_at: now,
+        updated_at: now,
+      };
+      const updated = readLocalProjects().map((p) =>
+        p.id === params.projectId
+          ? {
+              ...p,
+              status: "uploaded" as const,
+              duration_seconds: params.durationSeconds ?? p.duration_seconds,
+              media_assets: [asset, ...p.media_assets],
+              updated_at: now,
+            }
+          : p
+      );
+      writeLocalProjects(updated);
+      resolve(asset);
+    };
 
     const form = new FormData();
     form.append("project_id", params.projectId);

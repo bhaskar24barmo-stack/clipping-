@@ -226,9 +226,9 @@ export function AppShell({ children, onNewProject, fullBleed = false }: AppShell
           {(!collapsed || isMobile) && <span className="text-muted">Engine</span>}
           <span className="inline-flex items-center gap-1.5 font-medium text-ink">
             <span
-              className={`h-2 w-2 rounded-full ${sysStatus ? "bg-lime" : "bg-red-500"}`}
+              className={`h-2 w-2 rounded-full ${sysStatus ? "bg-lime" : "bg-amber-400"}`}
             />
-            {(!collapsed || isMobile) && (sysStatus ? "Online" : "Offline")}
+            {(!collapsed || isMobile) && (sysStatus ? "API Online" : "Local Mode")}
           </span>
         </div>
       </div>
