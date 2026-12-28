@@ -6,6 +6,7 @@ services/api/.env
 # Dependencies & Build
 node_modules/
 .next/
+apps/web/out/
 .venv/
 __pycache__/
 *.pyc
