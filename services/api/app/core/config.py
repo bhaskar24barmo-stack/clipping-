@@ -1,3 +1,4 @@
+import importlib.util
 import shutil
 from pathlib import Path
 from typing import List
@@ -18,15 +19,16 @@ class Settings(BaseSettings):
     MAX_UPLOAD_SIZE_MB: int = 2048
     CORS_ORIGINS: str = "http://localhost:3000"
 
-    # Optional external integrations
+    # Optional external & open-source AI integrations (OpenAI removed)
     SUPABASE_URL: str = ""
     SUPABASE_ANON_KEY: str = ""
     SUPABASE_SERVICE_ROLE_KEY: str = ""
-    OPENAI_API_KEY: str = ""
     OPENROUTER_API_KEY: str = ""
-    GEMINI_API_KEY: str = ""
     NVIDIA_API_KEY: str = ""
-    WHISPER_MODEL: str = "whisper-1"
+    GEMINI_API_KEY: str = ""
+    LOCAL_LLM_BASE_URL: str = ""
+    LOCAL_LLM_MODEL: str = "llama3.1"
+    WHISPER_MODEL: str = "base"
 
     @property
     def cors_origins_list(self) -> List[str]:
@@ -46,10 +48,11 @@ class Settings(BaseSettings):
         return {
             "ffmpeg_available": shutil.which("ffmpeg") is not None,
             "ffprobe_available": shutil.which("ffprobe") is not None,
-            "openai_configured": bool(self.OPENAI_API_KEY),
+            "faster_whisper_available": importlib.util.find_spec("faster_whisper") is not None,
             "openrouter_configured": bool(self.OPENROUTER_API_KEY),
-            "gemini_configured": bool(self.GEMINI_API_KEY),
             "nvidia_configured": bool(self.NVIDIA_API_KEY),
+            "gemini_configured": bool(self.GEMINI_API_KEY),
+            "local_llm_configured": bool(self.LOCAL_LLM_BASE_URL),
             "supabase_configured": bool(self.SUPABASE_URL and self.SUPABASE_ANON_KEY),
         }
 

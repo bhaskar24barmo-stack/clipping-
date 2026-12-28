@@ -1,4 +1,6 @@
+import asyncio
 import base64
+import importlib.util
 import json
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -8,41 +10,56 @@ from app.core.config import settings
 
 
 def get_active_llm_provider() -> tuple[str, str, str]:
-    """Returns (provider_name, base_url, api_key) or raises 503 if none configured."""
+    """Modular LLM router: OpenRouter -> NVIDIA -> Gemini -> Local Open-Source (Ollama/vLLM)."""
     if settings.OPENROUTER_API_KEY:
         return ("openrouter", "https://openrouter.ai/api/v1/chat/completions", settings.OPENROUTER_API_KEY)
-    if settings.GEMINI_API_KEY:
-        return ("gemini", "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent", settings.GEMINI_API_KEY)
     if settings.NVIDIA_API_KEY:
         return ("nvidia", "https://integrate.api.nvidia.com/v1/chat/completions", settings.NVIDIA_API_KEY)
-    if settings.OPENAI_API_KEY:
-        return ("openai", "https://api.openai.com/v1/chat/completions", settings.OPENAI_API_KEY)
+    if settings.GEMINI_API_KEY:
+        return (
+            "gemini",
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent",
+            settings.GEMINI_API_KEY,
+        )
+    if settings.LOCAL_LLM_BASE_URL:
+        base = settings.LOCAL_LLM_BASE_URL.rstrip("/")
+        return ("local_llm", f"{base}/chat/completions", "local-open-source")
     raise HTTPException(
         status_code=503,
-        detail="No AI LLM provider key configured. Set OPENROUTER_API_KEY, GEMINI_API_KEY, NVIDIA_API_KEY, or OPENAI_API_KEY in services/api/.env.",
+        detail="No AI LLM provider configured. Set OPENROUTER_API_KEY, NVIDIA_API_KEY, GEMINI_API_KEY, or LOCAL_LLM_BASE_URL in services/api/.env.",
     )
 
 
+def _transcribe_faster_whisper_sync(audio_path: Path, language: Optional[str]) -> Dict[str, Any]:
+    from faster_whisper import WhisperModel  # type: ignore
+
+    model = WhisperModel(settings.WHISPER_MODEL, device="cpu", compute_type="int8")
+    segments_iter, info = model.transcribe(str(audio_path), language=language, word_timestamps=True)
+    segments = []
+    texts = []
+    for seg in segments_iter:
+        text = seg.text.strip()
+        texts.append(text)
+        segments.append(
+            {
+                "start": round(float(seg.start), 2),
+                "end": round(float(seg.end), 2),
+                "text": text,
+            }
+        )
+    return {
+        "language": info.language or language or "en",
+        "text": " ".join(texts).strip(),
+        "segments": segments,
+    }
+
+
 async def transcribe_with_whisper(audio_path: Path, language: Optional[str] = None) -> Dict[str, Any]:
-    if settings.OPENAI_API_KEY:
-        url = "https://api.openai.com/v1/audio/transcriptions"
-        headers = {"Authorization": f"Bearer {settings.OPENAI_API_KEY}"}
-        data: Dict[str, Any] = {
-            "model": settings.WHISPER_MODEL,
-            "response_format": "verbose_json",
-            "timestamp_granularities[]": ["segment", "word"],
-        }
-        if language:
-            data["language"] = language
+    # 1. Free open-source local faster-whisper (preferred when installed)
+    if importlib.util.find_spec("faster_whisper") is not None:
+        return await asyncio.to_thread(_transcribe_faster_whisper_sync, audio_path, language)
 
-        async with httpx.AsyncClient(timeout=300.0) as client:
-            with audio_path.open("rb") as f:
-                files = {"file": (audio_path.name, f, "audio/wav")}
-                res = await client.post(url, headers=headers, data=data, files=files)
-        if res.status_code >= 400:
-            raise HTTPException(status_code=502, detail=f"Whisper API error: {res.text[:300]}")
-        return res.json()
-
+    # 2. Gemini multimodal audio transcription fallback
     if settings.GEMINI_API_KEY:
         audio_b64 = base64.b64encode(audio_path.read_bytes()).decode("ascii")
         url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={settings.GEMINI_API_KEY}"
@@ -72,7 +89,7 @@ async def transcribe_with_whisper(audio_path: Path, language: Optional[str] = No
 
     raise HTTPException(
         status_code=503,
-        detail="Transcription requires OPENAI_API_KEY (Whisper) or GEMINI_API_KEY in services/api/.env.",
+        detail="Install open-source faster-whisper (`pip install faster-whisper`) or set GEMINI_API_KEY in services/api/.env.",
     )
 
 
@@ -93,11 +110,11 @@ async def llm_structured_json(system_prompt: str, user_prompt: str, model: Optio
         return json.loads(content)
 
     chosen_model = model or (
-        "google/gemini-2.0-flash-001"
+        "meta-llama/llama-3.1-8b-instruct:free"
         if provider == "openrouter"
         else "meta/llama-3.1-70b-instruct"
         if provider == "nvidia"
-        else "gpt-4o-mini"
+        else settings.LOCAL_LLM_MODEL
     )
 
     headers = {

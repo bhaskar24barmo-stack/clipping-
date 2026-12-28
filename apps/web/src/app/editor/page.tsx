@@ -36,7 +36,7 @@ import { Modal } from "@/components/ui/Modal";
 import { Tabs } from "@/components/ui/Tabs";
 import { useToast } from "@/components/ui/ToastProvider";
 import { api, mediaUrl } from "@/lib/api";
-import { formatDuration } from "@/lib/format";
+import { extractYouTubeId, formatDuration } from "@/lib/format";
 import {
   CaptionSegment,
   EditingTrack,
@@ -118,7 +118,7 @@ function EditorWorkspace() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const previewContainerRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{
-    mode: "move" | "trim-end";
+    mode: "move" | "trim-start" | "trim-end";
     trackId: string;
     itemId: string;
     startX: number;
@@ -168,6 +168,7 @@ function EditorWorkspace() {
     videoAsset && videoAsset.mime_type !== "video/external"
       ? mediaUrl(videoAsset.file_url)
       : null;
+  const ytId = extractYouTubeId(currentProject?.source_url);
 
   // Decode real audio waveform peaks from loaded media (zero fake waveforms)
   useEffect(() => {
@@ -301,15 +302,30 @@ function EditorWorkspace() {
   }, [dirty, selectedProjectId, handleSave]);
 
   const handleSplitSelected = useCallback(() => {
-    if (!selectedItem) return;
+    // Split selected item, or if none selected, the first unlocked clip under the playhead
+    let target = selectedItem;
+    if (!target) {
+      for (const t of tracks) {
+        if (t.is_locked) continue;
+        const hit = t.items.find(
+          (i) => playhead > i.start + 0.15 && playhead < i.start + i.duration - 0.15
+        );
+        if (hit) {
+          target = { trackId: t.id, itemId: hit.id };
+          break;
+        }
+      }
+    }
+    if (!target) return;
+
     const nextTracks = tracks.map((t) => {
-      if (t.id !== selectedItem.trackId || t.is_locked) return t;
+      if (t.id !== target!.trackId || t.is_locked) return t;
       const newItems: TrackItem[] = [];
       for (const item of t.items) {
         if (
-          item.id === selectedItem.itemId &&
-          playhead > item.start + 0.2 &&
-          playhead < item.start + item.duration - 0.2
+          item.id === target!.itemId &&
+          playhead > item.start + 0.15 &&
+          playhead < item.start + item.duration - 0.15
         ) {
           const leftDur = Number((playhead - item.start).toFixed(2));
           const rightDur = Number((item.duration - leftDur).toFixed(2));
@@ -361,6 +377,12 @@ function EditorWorkspace() {
                 if (item.id !== drag.itemId) return item;
                 if (drag.mode === "move") {
                   return { ...item, start: Math.max(0, snap(drag.origStart + deltaSec)) };
+                }
+                if (drag.mode === "trim-start") {
+                  const maxStart = drag.origStart + drag.origDuration - 0.5;
+                  const newStart = Math.max(0, Math.min(maxStart, snap(drag.origStart + deltaSec)));
+                  const newDur = Number((drag.origStart + drag.origDuration - newStart).toFixed(2));
+                  return { ...item, start: newStart, duration: Math.max(0.5, newDur) };
                 }
                 return { ...item, duration: Math.max(0.5, snap(drag.origDuration + deltaSec)) };
               }),
@@ -825,6 +847,14 @@ function EditorWorkspace() {
                     }}
                     className="h-full w-full object-cover"
                   />
+                ) : ytId ? (
+                  <iframe
+                    src={`https://www.youtube.com/embed/${ytId}`}
+                    title={currentProject?.name || "YouTube preview"}
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                    allowFullScreen
+                    className="h-full w-full border-0 bg-black"
+                  />
                 ) : (
                   <div className="flex flex-col items-center text-muted">
                     <Film className="h-8 w-8" />
@@ -1107,7 +1137,7 @@ function EditorWorkspace() {
 
           <div className="mb-2 flex items-center justify-between border-b border-line pb-2 text-xs">
             <div className="flex items-center gap-2">
-              <Button size="sm" variant="secondary" onClick={handleSplitSelected} disabled={!selectedItem}>
+              <Button size="sm" variant="secondary" onClick={handleSplitSelected}>
                 <Scissors className="h-3 w-3" /> Split (S)
               </Button>
               <Button size="sm" variant="danger" onClick={handleDeleteSelected} disabled={!selectedItem}>
@@ -1226,7 +1256,23 @@ function EditorWorkspace() {
                               ))}
                             </div>
                           )}
-                          <span className="relative z-10 truncate">{item.label}</span>
+                          <span
+                            onMouseDown={(e) => {
+                              e.stopPropagation();
+                              if (!track.is_locked) {
+                                dragRef.current = {
+                                  mode: "trim-start",
+                                  trackId: track.id,
+                                  itemId: item.id,
+                                  startX: e.clientX,
+                                  origStart: item.start,
+                                  origDuration: item.duration,
+                                };
+                              }
+                            }}
+                            className="relative z-10 mr-1 h-full w-1.5 cursor-ew-resize rounded-l bg-lime/60 opacity-0 group-hover:opacity-100"
+                          />
+                          <span className="relative z-10 flex-1 truncate">{item.label}</span>
                           <span
                             onMouseDown={(e) => {
                               e.stopPropagation();

@@ -35,28 +35,34 @@ export default function SettingsPage() {
           fix: "Included with FFmpeg; ensure ffprobe is on system PATH",
         },
         {
+          label: "Faster-Whisper (Open Source)",
+          ok: Boolean(status.capabilities.faster_whisper_available),
+          enables: "Free local speech-to-text with word timestamps",
+          fix: "Run `pip install faster-whisper` inside services/api/.venv",
+        },
+        {
           label: "OpenRouter",
           ok: status.capabilities.openrouter_configured,
-          enables: "Clip discovery, Assistant, and AI Director",
+          enables: "Clip discovery, Assistant, and AI Director (free & open models)",
           fix: "Set OPENROUTER_API_KEY in services/api/.env",
+        },
+        {
+          label: "NVIDIA API Catalog",
+          ok: status.capabilities.nvidia_configured,
+          enables: "Open-source Llama/Nemotron inference endpoint",
+          fix: "Set NVIDIA_API_KEY in services/api/.env",
+        },
+        {
+          label: "Local LLM (Ollama / vLLM)",
+          ok: Boolean(status.capabilities.local_llm_configured),
+          enables: "100% offline open-source LLM inference",
+          fix: "Optional; set LOCAL_LLM_BASE_URL=http://localhost:11434/v1",
         },
         {
           label: "Gemini",
           ok: Boolean(status.capabilities.gemini_configured),
           enables: "Multimodal audio transcription and LLM fallback",
           fix: "Set GEMINI_API_KEY in services/api/.env",
-        },
-        {
-          label: "OpenAI / Whisper",
-          ok: status.capabilities.openai_configured,
-          enables: "Whisper speech-to-text with word timestamps",
-          fix: "Set OPENAI_API_KEY in services/api/.env",
-        },
-        {
-          label: "NVIDIA API Catalog",
-          ok: status.capabilities.nvidia_configured,
-          enables: "Alternative LLM inference endpoint",
-          fix: "Set NVIDIA_API_KEY in services/api/.env",
         },
         {
           label: "Supabase",
