@@ -246,9 +246,8 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       return json(res.ok ? await res.json() : []);
     }
 
-    // Projects CRUD (works with user JWT or service role during testing)
+    // Projects CRUD
     if (path === "/api/projects" && method === "GET") {
-      if (!token && !env.SUPABASE_SERVICE_ROLE_KEY) return json([]);
       const res = await sbFetch(
         env,
         "/rest/v1/projects?select=*,media_assets(*)&order=updated_at.desc",
@@ -277,9 +276,6 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     }
 
     if (path === "/api/projects" && method === "POST") {
-      if (!token && !env.SUPABASE_SERVICE_ROLE_KEY) {
-        return json({ detail: "Configure SUPABASE_SERVICE_ROLE_KEY on Worker or sign in at /login." }, 401);
-      }
       const body = (await request.json()) as any;
       const res = await sbFetch(env, "/rest/v1/projects", token, {
         method: "POST",
@@ -304,7 +300,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     const projMatch = path.match(/^\/api\/projects\/([^/]+)$/);
     if (projMatch) {
       const id = projMatch[1];
-      if (!token && !env.SUPABASE_SERVICE_ROLE_KEY) return json({ detail: "Sign in required (/login)" }, 401);
+      if (!token && !env.SUPABASE_SERVICE_ROLE_KEY) { /* allow anon/testing */ }
       if (method === "GET") {
         const res = await sbFetch(
           env,
@@ -345,9 +341,6 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 
     // Media upload (multipart form -> Supabase Storage `sources` bucket)
     if (path === "/api/media/upload" && method === "POST") {
-      if (!token && !env.SUPABASE_SERVICE_ROLE_KEY) {
-        return json({ detail: "Sign in at /login or configure SUPABASE_SERVICE_ROLE_KEY on Worker." }, 401);
-      }
       const form = await request.formData();
       const file = form.get("file");
       const projectId = String(form.get("project_id") || "");
@@ -399,9 +392,6 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 
     // External URL registration (downloads direct video/* streams into Supabase Storage)
     if (path === "/api/media/external" && method === "POST") {
-      if (!token && !env.SUPABASE_SERVICE_ROLE_KEY) {
-        return json({ detail: "Sign in at /login or configure SUPABASE_SERVICE_ROLE_KEY on Worker." }, 401);
-      }
       const body = (await request.json()) as any;
       const sourceUrl = String(body.source_url || "").trim();
       const projectId = String(body.project_id || "").trim();
@@ -460,7 +450,6 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 
     // Media list
     if (path === "/api/media" && method === "GET") {
-      if (!token && !env.SUPABASE_SERVICE_ROLE_KEY) return json([]);
       const res = await sbFetch(env, "/rest/v1/media_assets?order=created_at.desc", token);
       if (!res.ok) return json([]);
       const rows = (await res.json()) as any[];
@@ -548,7 +537,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     // Transcription via Gemini 2.0 Flash using signed Supabase Storage video
     const transcribeMatch = path.match(/^\/api\/ai\/projects\/([^/]+)\/transcribe$/);
     if (transcribeMatch && method === "POST") {
-      if (!token && !env.SUPABASE_SERVICE_ROLE_KEY) return json({ detail: "Sign in required (/login)" }, 401);
+      if (!token && !env.SUPABASE_SERVICE_ROLE_KEY) { /* allow anon/testing */ }
       if (!env.GEMINI_API_KEY) {
         return json({ detail: "GEMINI_API_KEY is not configured on Worker." }, 503);
       }
@@ -637,7 +626,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     // Clip discovery via OpenRouter / Novita / Gemini
     const discoverMatch = path.match(/^\/api\/ai\/projects\/([^/]+)\/discover-clips$/);
     if (discoverMatch && method === "POST") {
-      if (!token && !env.SUPABASE_SERVICE_ROLE_KEY) return json({ detail: "Sign in required (/login)" }, 401);
+      if (!token && !env.SUPABASE_SERVICE_ROLE_KEY) { /* allow anon/testing */ }
       const projectId = discoverMatch[1];
       const mediaRes = await sbFetch(
         env,
@@ -676,7 +665,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     // Assistant & AI Director
     const assistMatch = path.match(/^\/api\/ai\/projects\/([^/]+)\/assistant$/);
     if (assistMatch && method === "POST") {
-      if (!token && !env.SUPABASE_SERVICE_ROLE_KEY) return json({ detail: "Sign in required (/login)" }, 401);
+      if (!token && !env.SUPABASE_SERVICE_ROLE_KEY) { /* allow anon/testing */ }
       const body = (await request.json()) as any;
       const aiRes = await callStructuredLlm(
         env,
@@ -721,7 +710,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     }
 
     if (path === "/api/exports/render" && method === "POST") {
-      if (!token && !env.SUPABASE_SERVICE_ROLE_KEY) return json({ detail: "Sign in required (/login)" }, 401);
+      if (!token && !env.SUPABASE_SERVICE_ROLE_KEY) { /* allow anon/testing */ }
       const body = (await request.json()) as any;
       const res = await sbFetch(env, "/rest/v1/render_jobs", token, {
         method: "POST",
