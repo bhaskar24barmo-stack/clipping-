@@ -1,163 +1,123 @@
 "use client";
 
+import React, { useEffect, useRef } from "react";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { motion, useReducedMotion } from "framer-motion";
-import { Play, Scissors, Sparkles, UploadCloud } from "lucide-react";
-import { Button } from "@/components/ui/Button";
+import { ArrowRight, Play } from "lucide-react";
+import gsap from "gsap";
+import { ScrollTrigger } from "gsap/ScrollTrigger";
+import { MagneticButton } from "./MagneticButton";
 
-const SPROCKETS = Array.from({ length: 24 });
-const HERO_CLIPS = [
+const HeroWebGLCanvas = dynamic(
+  () => import("./HeroWebGLCanvas").then((mod) => mod.HeroWebGLCanvas),
   {
-    time: "00:14 — 00:41",
-    caption: ["First,", "cut", "the", "dead air."],
-    highlight: 3,
-    wave: [0.35, 0.75, 0.5, 0.9, 0.65, 0.4, 0.85, 0.6, 0.95, 0.45],
-  },
-  {
-    time: "01:08 — 01:36",
-    caption: ["Keep", "the", "core", "argument."],
-    highlight: 2,
-    wave: [0.5, 0.8, 0.95, 0.6, 0.4, 0.7, 0.88, 0.55, 0.75, 0.4],
-  },
-  {
-    time: "02:22 — 02:51",
-    caption: ["Export", "in", "9:16", "studio."],
-    highlight: 2,
-    wave: [0.4, 0.6, 0.85, 0.92, 0.7, 0.5, 0.65, 0.9, 0.55, 0.75],
-  },
-];
+    ssr: false,
+    loading: () => (
+      <div className="w-full h-full rounded-xl border border-white/[0.08] bg-[#141414] flex items-center justify-center">
+        <div className="w-8 h-8 rounded-full border border-[#C6FF3E]/40 border-t-[#C6FF3E] animate-spin" />
+      </div>
+    ),
+  }
+);
+
+const HEADLINE_WORDS = ["One", "long", "video.", "Many", "short", "clips."];
 
 export function LandingHero() {
-  const prefersReduced = useReducedMotion();
+  const sectionRef = useRef<HTMLElement>(null);
+  const scrollProgressRef = useRef<number>(0);
+  const prefersReducedMotion = useReducedMotion();
+
+  useEffect(() => {
+    if (prefersReducedMotion || !sectionRef.current) return;
+
+    gsap.registerPlugin(ScrollTrigger);
+
+    const ctx = gsap.context(() => {
+      ScrollTrigger.create({
+        trigger: sectionRef.current,
+        start: "top top",
+        end: "bottom top",
+        scrub: true,
+        onUpdate: (self) => {
+          scrollProgressRef.current = self.progress;
+        },
+      });
+    }, sectionRef);
+
+    return () => ctx.revert();
+  }, [prefersReducedMotion]);
 
   return (
-    <section className="relative overflow-hidden">
-      {/* Atmospheric Cutting Room Spotlight */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 -top-24 h-[460px]"
-        style={{
-          background:
-            "radial-gradient(ellipse 70% 55% at 50% 0%, rgba(198,255,62,0.12), transparent 72%)",
-        }}
-      />
+    <section
+      ref={sectionRef}
+      className="relative overflow-hidden border-b border-white/[0.08] bg-[#0A0A0A]"
+    >
+      <div className="max-w-[1280px] mx-auto px-4 lg:px-8 pt-16 pb-20 lg:pt-24 lg:pb-28">
+        <div className="grid grid-cols-12 gap-6 items-center">
+          {/* Left 7 columns: Dominant headline, subtext, single primary CTA */}
+          <div className="col-span-12 lg:col-span-7 flex flex-col items-start">
+            <span className="font-mono text-xs uppercase tracking-[0.16em] text-[#A1A1AA] mb-6">
+              The Cutting Room
+            </span>
 
-      <div className="relative mx-auto max-w-[1280px] px-4 pb-16 pt-12 lg:px-8 lg:pt-20">
-        <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
-          <div className="lg:col-span-9">
-            <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-white/10 bg-panel px-3 py-1 text-[11px] font-medium text-muted">
-              <Sparkles className="h-3 w-3 text-lime" />
-              <span>The Cutting Room · AI Video Studio</span>
-            </div>
-
-            <h1 className="font-display text-[44px] font-bold leading-[1.02] tracking-[-0.03em] text-ink sm:text-[64px]">
-              One long video.{" "}
-              <span className="text-lime">Many short clips.</span>
+            <h1 className="font-display text-[44px] sm:text-[64px] font-semibold leading-[1.03] tracking-[-0.03em] text-[#F4F4F5] mb-6">
+              {HEADLINE_WORDS.map((word, index) => {
+                const isAccent = word === "clips.";
+                if (prefersReducedMotion) {
+                  return (
+                    <span
+                      key={`${word}-${index}`}
+                      className={`inline-block mr-[0.26em] ${isAccent ? "text-[#C6FF3E]" : ""}`}
+                    >
+                      {word}
+                    </span>
+                  );
+                }
+                return (
+                  <motion.span
+                    key={`${word}-${index}`}
+                    initial={{ opacity: 0, y: 18, filter: "blur(8px)" }}
+                    animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
+                    transition={{
+                      duration: 0.45,
+                      delay: index * 0.06,
+                      ease: [0.22, 1, 0.36, 1],
+                    }}
+                    className={`inline-block mr-[0.26em] ${isAccent ? "text-[#C6FF3E]" : ""}`}
+                  >
+                    {word}
+                  </motion.span>
+                );
+              })}
             </h1>
 
-            <p className="mt-4 max-w-xl text-base leading-relaxed text-muted">
-              Upload a podcast, interview, or webinar—transcribe speech, isolate standalone moments, and cut for every aspect ratio in one cutting room.
+            <p className="text-base text-[#A1A1AA] max-w-xl leading-relaxed mb-10">
+              Upload a long video. Transcribe every word, cut the strongest standalone moments,
+              refine captions in the timeline editor, and export ready-to-post 9:16 MP4s.
             </p>
 
-            <div className="mt-7 flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center gap-6">
               <Link href="/dashboard?upload=1">
-                <Button variant="primary" size="lg">
-                  <UploadCloud className="h-4 w-4" />
+                <MagneticButton variant="primary">
                   Upload a video
-                </Button>
+                  <ArrowRight className="w-4 h-4" />
+                </MagneticButton>
               </Link>
-              <Link href="/dashboard">
-                <Button variant="secondary" size="lg">
-                  Open studio
-                </Button>
-              </Link>
-            </div>
-          </div>
-        </div>
 
-        {/* Wide Cutting-Room Filmstrip */}
-        <div className="panel-surface film-grain relative mt-12 overflow-hidden rounded-panel p-4 shadow-2xl sm:p-6">
-          <div className="mb-4 flex justify-between gap-2 opacity-40" aria-hidden="true">
-            {SPROCKETS.map((_, i) => (
-              <span key={i} className="h-2.5 w-4 rounded-[2px] border border-white/25 bg-rail" />
-            ))}
-          </div>
-
-          <div className="relative overflow-hidden rounded-control border border-line bg-canvas p-4 sm:p-5">
-            {!prefersReduced && (
-              <motion.div
-                initial={{ left: "0%" }}
-                animate={{ left: "100%" }}
-                transition={{ duration: 2.3, ease: [0.22, 1, 0.36, 1] }}
-                className="pointer-events-none absolute bottom-0 top-0 z-20 w-0.5 bg-lime shadow-[0_0_12px_#C6FF3E]"
-              />
-            )}
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              {HERO_CLIPS.map((clip, idx) => (
-                <motion.div
-                  key={clip.time}
-                  initial={prefersReduced ? { y: 0, opacity: 1 } : { y: 12, opacity: 0.4 }}
-                  animate={{ y: 0, opacity: 1 }}
-                  transition={
-                    prefersReduced
-                      ? { duration: 0 }
-                      : { delay: 0.45 + idx * 0.55, duration: 0.32, ease: [0.22, 1, 0.36, 1] }
-                  }
-                  className="group relative flex aspect-[9/12] flex-col justify-between overflow-hidden rounded-panel border border-white/15 bg-gradient-to-b from-[#17171A] to-[#0D0D0F] p-4 transition-colors hover:border-lime/50 sm:aspect-[9/14]"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-lime">
-                      <Scissors className="h-3 w-3" />
-                      {clip.time}
-                    </span>
-                    <span className="rounded-[4px] border border-line bg-canvas px-1.5 py-0.5 font-mono text-[10px] text-muted">
-                      9:16
-                    </span>
-                  </div>
-
-                  {/* Center Play Glyph & Waveform */}
-                  <div className="my-auto flex flex-col items-center gap-4">
-                    <div className="flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-black/60 text-ink transition-transform group-hover:scale-105 group-hover:border-lime/60 group-hover:text-lime">
-                      <Play className="ml-0.5 h-4 w-4" />
-                    </div>
-                    <div className="flex h-8 w-full items-center justify-center gap-1 px-4" aria-hidden="true">
-                      {clip.wave.map((h, wi) => (
-                        <span
-                          key={wi}
-                          style={{ height: `${Math.round(h * 100)}%` }}
-                          className={`w-1 rounded-full ${
-                            wi === 4 || wi === 5 ? "bg-lime/80" : "bg-white/20"
-                          }`}
-                        />
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Word-by-word Highlighted Caption */}
-                  <div className="rounded-control border border-white/10 bg-black/90 px-3 py-2 text-center text-xs font-semibold">
-                    {clip.caption.map((word, wIdx) => (
-                      <span
-                        key={wIdx}
-                        className={
-                          wIdx === clip.highlight
-                            ? "mx-0.5 rounded bg-lime px-1 text-black"
-                            : "mx-0.5 text-ink"
-                        }
-                      >
-                        {word}
-                      </span>
-                    ))}
-                  </div>
-                </motion.div>
-              ))}
+              <a
+                href="#how-it-works"
+                className="inline-flex items-center gap-2 text-sm text-[#A1A1AA] hover:text-[#F4F4F5] transition-colors duration-200 cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5" />
+                See the workflow
+              </a>
             </div>
           </div>
 
-          <div className="mt-4 flex justify-between gap-2 opacity-40" aria-hidden="true">
-            {SPROCKETS.map((_, i) => (
-              <span key={i} className="h-2.5 w-4 rounded-[2px] border border-white/25 bg-rail" />
-            ))}
+          {/* Right 5 columns: WebGL 3D glassmorphism scene */}
+          <div className="col-span-12 lg:col-span-5 h-[360px] sm:h-[420px] relative">
+            <HeroWebGLCanvas scrollProgressRef={scrollProgressRef} />
           </div>
         </div>
       </div>

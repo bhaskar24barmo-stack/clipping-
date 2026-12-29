@@ -4,6 +4,8 @@ import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AlertCircle, CheckCircle2, Film, Link2, RotateCcw, Sparkles, UploadCloud } from "lucide-react";
 import { api, uploadVideoWithProgress } from "@/lib/api";
+import { FREE_TIER_MAX_BYTES } from "@/lib/supabase";
+import { getCurrentUser, uploadProjectSourceTus } from "@/lib/supabase-studio";
 import { extractBrowserVideoMetadata, formatBytes, formatDuration } from "@/lib/format";
 import { Project } from "@/lib/types";
 import { Button } from "./ui/Button";
@@ -12,7 +14,7 @@ import { Modal } from "./ui/Modal";
 import { Tabs } from "./ui/Tabs";
 
 const ACCEPTED_EXTENSIONS = [".mp4", ".mov", ".webm", ".mkv", ".m4v"];
-const MAX_SIZE_BYTES = 2048 * 1024 * 1024;
+const MAX_SIZE_BYTES = FREE_TIER_MAX_BYTES;
 const PROGRESS_FRAMES = 16;
 
 interface UploadModalProps {
@@ -75,7 +77,7 @@ export function UploadModal({ open, onClose, onCreated }: UploadModalProps) {
       return;
     }
     if (selected.size > MAX_SIZE_BYTES) {
-      setError("File exceeds the 2 GB upload limit.");
+      setError("File exceeds the 50 MB Supabase Free upload limit.");
       return;
     }
     setFile(selected);
@@ -151,28 +153,45 @@ export function UploadModal({ open, onClose, onCreated }: UploadModalProps) {
       });
 
       if (file) {
-        const controller = new AbortController();
-        abortRef.current = controller;
-
-        const asset = await uploadVideoWithProgress(
-          {
+        const sbUser = await getCurrentUser();
+        if (sbUser) {
+          const tusHandle = await uploadProjectSourceTus({
             projectId: project.id,
             file,
             durationSeconds: meta.durationSeconds,
             width: meta.width,
             height: meta.height,
-            onProgress: setProgress,
-          },
-          controller.signal
-        );
-
-        if (meta.thumbnailDataUrl) {
-          await api.uploadThumbnail(asset.id, {
-            data_url: meta.thumbnailDataUrl,
-            duration_seconds: meta.durationSeconds,
-            width: meta.width,
-            height: meta.height,
+            onProgress: (pct) => setProgress(pct),
           });
+          abortRef.current = {
+            abort: tusHandle.abort,
+            signal: new AbortController().signal,
+          } as unknown as AbortController;
+          await tusHandle.promise;
+        } else {
+          const controller = new AbortController();
+          abortRef.current = controller;
+
+          const asset = await uploadVideoWithProgress(
+            {
+              projectId: project.id,
+              file,
+              durationSeconds: meta.durationSeconds,
+              width: meta.width,
+              height: meta.height,
+              onProgress: setProgress,
+            },
+            controller.signal
+          );
+
+          if (meta.thumbnailDataUrl) {
+            await api.uploadThumbnail(asset.id, {
+              data_url: meta.thumbnailDataUrl,
+              duration_seconds: meta.durationSeconds,
+              width: meta.width,
+              height: meta.height,
+            });
+          }
         }
       }
 

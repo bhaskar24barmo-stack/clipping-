@@ -1,6 +1,6 @@
 from pathlib import Path
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from app.core.config import settings
@@ -17,6 +17,10 @@ from app.db.models import (
     Transcript,
 )
 from app.services.ai_providers import llm_structured_json, transcribe_with_whisper
+from app.services.face_tracker import (
+    analyze_reference_style_ffprobe,
+    detect_face_crop_keyframes,
+)
 from app.services.media_processor import extract_audio_wav
 from app.services.storage import resolve_storage_file
 
@@ -472,3 +476,100 @@ async def run_auto_pipeline(project_id: str, db: Session = Depends(get_db)):
         "editing_project_id": editing.id if editing else None,
         "candidates_count": len(candidates),
     }
+
+
+@router.post("/projects/{project_id}/auto-reframe")
+def auto_reframe_project(project_id: str, db: Session = Depends(get_db)):
+    """Generate MediaPipe face-tracking crop keyframes for 9:16 active-speaker framing."""
+    asset = (
+        db.query(MediaAsset)
+        .filter(MediaAsset.project_id == project_id, MediaAsset.asset_role == "source")
+        .order_by(MediaAsset.created_at.desc())
+        .first()
+    )
+    if not asset:
+        raise HTTPException(status_code=404, detail="No source video found.")
+    path = resolve_storage_file(asset.storage_path)
+    if not path or not path.exists():
+        return {
+            "cropKeyframes": [
+                {"time": 0.0, "x": 0.5, "y": 0.42, "width": 0.56, "height": 1.0}
+            ]
+        }
+    keyframes = detect_face_crop_keyframes(path)
+    return {"cropKeyframes": keyframes}
+
+
+class OneClickEditRequest(BaseModel):
+    intensity: str = "clean"
+
+
+@router.post("/projects/{project_id}/one-click-edit")
+async def one_click_edit_project(
+    project_id: str,
+    payload: OneClickEditRequest,
+    db: Session = Depends(get_db),
+):
+    """Build a complete EditPlan patch (cuts, captions, zooms, reframe) for the project."""
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found.")
+
+    transcript = (
+        db.query(Transcript)
+        .filter(Transcript.project_id == project_id)
+        .order_by(Transcript.created_at.desc())
+        .first()
+    )
+    reframe = auto_reframe_project(project_id, db)
+    intensity = payload.intensity if payload.intensity in ("clean", "balanced", "high-energy") else "clean"
+    zoom_scale = 1.12 if intensity == "clean" else 1.2 if intensity == "balanced" else 1.28
+
+    segments = transcript.segments if transcript and transcript.segments else []
+    captions = []
+    zooms = []
+    for idx, seg in enumerate(segments[:40]):
+        s_start = float(seg.get("start", 0.0))
+        s_end = max(s_start + 0.3, float(seg.get("end", s_start + 2.0)))
+        text = str(seg.get("text", "")).strip()
+        if not text:
+            continue
+        captions.append({"id": f"cap-{idx}", "text": text, "start": s_start, "end": s_end, "words": []})
+        if idx % 3 == 0:
+            zooms.append(
+                {
+                    "id": f"z-{idx}",
+                    "type": "punch-in" if intensity != "clean" else "slow-push",
+                    "start": s_start,
+                    "end": min(s_end, s_start + 2.5),
+                    "scale": zoom_scale,
+                    "x": 0.5,
+                    "y": 0.42,
+                }
+            )
+
+    return {
+        "intensity": intensity,
+        "cropKeyframes": reframe["cropKeyframes"],
+        "captions": captions,
+        "zooms": zooms,
+        "look": "warm-cinematic" if intensity != "clean" else "natural",
+        "lookStrength": 0.35 if intensity == "clean" else 0.65 if intensity == "balanced" else 0.85,
+    }
+
+
+@router.post("/style-match")
+async def extract_reference_style(file: UploadFile = File(...)):
+    """Extract pacing, caption preset, zoom cadence, and look from a reference video without keeping footage."""
+    import tempfile
+
+    suffix = Path(file.filename or "ref.mp4").suffix or ".mp4"
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        content = await file.read()
+        tmp.write(content)
+        tmp_path = Path(tmp.name)
+    try:
+        preset = analyze_reference_style_ffprobe(tmp_path)
+        return {"preset": preset}
+    finally:
+        tmp_path.unlink(missing_ok=True)

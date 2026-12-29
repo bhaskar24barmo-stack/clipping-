@@ -536,6 +536,42 @@ export const api = {
         body: JSON.stringify(payload),
       }
     ),
+  autoReframe: (projectId: string) =>
+    request<{ cropKeyframes: Array<{ time: number; x: number; y: number; width: number; height: number }> }>(
+      `/api/ai/projects/${projectId}/auto-reframe`,
+      { method: "POST" }
+    ),
+  oneClickEdit: (projectId: string, intensity: "clean" | "balanced" | "high-energy") =>
+    request<{
+      intensity: string;
+      cropKeyframes: Array<{ time: number; x: number; y: number; width: number; height: number }>;
+      captions: Array<{ id: string; text: string; start: number; end: number; words: [] }>;
+      zooms: Array<{ id: string; type: "punch-in" | "slow-push" | "pull-out" | "snap-zoom" | "face-follow"; start: number; end: number; scale: number; x: number; y: number }>;
+      look: string;
+      lookStrength: number;
+    }>(`/api/ai/projects/${projectId}/one-click-edit`, {
+      method: "POST",
+      body: JSON.stringify({ intensity }),
+    }),
+  styleMatch: async (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    const res = await fetch(`${getApiBase()}/api/ai/style-match`, {
+      method: "POST",
+      body: form,
+    });
+    if (!res.ok) throw new Error(`Style match failed (${res.status})`);
+    return (await res.json()) as {
+      preset: {
+        caption_preset: string;
+        look: string;
+        look_strength: number;
+        zoom_cadence_seconds: number;
+        transition_type: string;
+        words_per_line: number;
+      };
+    };
+  },
 
   // Exports & Render Queue
   queueRender: (payload: {

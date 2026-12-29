@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
   Download,
@@ -31,11 +31,25 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
+import { CaptionsPanel } from "@/components/editor/CaptionsPanel";
+import { CutsZoomsPanel } from "@/components/editor/CutsZoomsPanel";
+import { EffectsLooksPanel } from "@/components/editor/EffectsLooksPanel";
+import { RemotionClipPreview } from "@/components/editor/RemotionClipPreview";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { Tabs } from "@/components/ui/Tabs";
 import { useToast } from "@/components/ui/ToastProvider";
 import { api, mediaUrl } from "@/lib/api";
+import {
+  CAPTION_PRESETS as REMOTION_CAPTION_PRESETS,
+  type CaptionStyleConfig,
+} from "@/lib/caption-presets";
+import {
+  EditPlanSchema,
+  type CaptionSegment as PlanCaptionSegment,
+  type EditPlan,
+} from "@/lib/edit-plan";
+import { getCurrentUser, queueExportJob, saveEditPlan } from "@/lib/supabase-studio";
 import { extractYouTubeId, formatDuration } from "@/lib/format";
 import {
   CaptionSegment,
@@ -48,6 +62,8 @@ import {
 const LEFT_TABS = [
   { id: "Media", label: "Media" },
   { id: "Captions", label: "Captions" },
+  { id: "Cuts", label: "Cuts" },
+  { id: "Effects", label: "Effects" },
   { id: "Text", label: "Text" },
   { id: "Styles", label: "Styles" },
   { id: "Brand", label: "Brand" },
@@ -279,6 +295,85 @@ function EditorWorkspace() {
     setDirty(true);
   }, [future, tracks, captions]);
 
+  const [captionStyle, setCaptionStyle] = useState<CaptionStyleConfig>(
+    REMOTION_CAPTION_PRESETS[0].style
+  );
+  const [wordHighlights, setWordHighlights] = useState<Record<string, PlanCaptionSegment["words"]>>({});
+  const [planOverrides, setPlanOverrides] = useState<Partial<EditPlan>>({});
+  const [beforeAfter, setBeforeAfter] = useState(false);
+  const [reframing, setReframing] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
+
+  const currentEditPlan = useMemo<EditPlan>(() => {
+    const videoTrack = tracks.find((t) => t.track_type === "video");
+    const textTrack = tracks.find((t) => t.track_type === "text");
+    const cuts = (videoTrack?.items || []).map((item, idx) => ({
+      id: item.id || `cut-${idx}`,
+      start: Math.max(0, item.start),
+      end: Math.max(item.start + 0.1, item.start + item.duration),
+      sourceStart: Math.max(0, item.start),
+      sourceEnd: Math.max(item.start + 0.1, item.start + item.duration),
+    }));
+    const textOverlays = (textTrack?.items || []).map((item, idx) => ({
+      id: item.id || `txt-${idx}`,
+      text: item.label || "Text",
+      start: Math.max(0, item.start),
+      end: Math.max(item.start + 0.1, item.start + item.duration),
+      x: 0.5,
+      y: 0.15,
+      fontSize: item.fontSize || 38,
+      color: item.color || "#F4F4F5",
+      fontFamily: "Bricolage Grotesque, Noto Sans Devanagari, sans-serif",
+    }));
+    const mappedCaptions = captions.map((c) => ({
+      id: c.id,
+      text: c.text,
+      start: Math.max(0, c.start_seconds),
+      end: Math.max(c.start_seconds + 0.1, c.end_seconds),
+      words: wordHighlights[c.id] || [],
+    }));
+    return EditPlanSchema.parse({
+      version: 1,
+      projectId: selectedProjectId || "preview",
+      aspectRatio: (aspectRatio === "1:1" || aspectRatio === "16:9" ? aspectRatio : "9:16"),
+      fps: 30,
+      durationSeconds: Math.max(1, duration),
+      cuts:
+        planOverrides.cuts && planOverrides.cuts.length > 0
+          ? planOverrides.cuts
+          : cuts.length > 0
+          ? cuts
+          : [{ id: "cut-0", start: 0, end: Math.max(1, duration), sourceStart: 0, sourceEnd: Math.max(1, duration) }],
+      captions: planOverrides.captions ?? mappedCaptions,
+      captionStyle,
+      cropKeyframes: planOverrides.cropKeyframes ?? [],
+      zooms:
+        planOverrides.zooms ??
+        (zoomFx > 1
+          ? [
+              {
+                id: "zoom-fx",
+                type: "slow-push",
+                start: 0,
+                end: Math.max(1, duration),
+                scale: zoomFx,
+                x: 0.5,
+                y: 0.45,
+              },
+            ]
+          : []),
+      effects: planOverrides.effects ?? [
+        ...(vignetteFx ? [{ id: "fx-vig", type: "vignette" as const, start: 0, end: Math.max(1, duration), intensity: 0.6 }] : []),
+        ...(grainFx ? [{ id: "fx-grain", type: "film-grain" as const, start: 0, end: Math.max(1, duration), intensity: 0.4 }] : []),
+      ],
+      color: planOverrides.color,
+      transitions: planOverrides.transitions ?? [],
+      textOverlays,
+      audio: planOverrides.audio,
+      layout: planOverrides.layout,
+    });
+  }, [selectedProjectId, aspectRatio, duration, tracks, captions, captionStyle, wordHighlights, planOverrides, zoomFx, vignetteFx, grainFx]);
+
   const handleSave = useCallback(async () => {
     if (!selectedProjectId) return;
     setSaveState("saving");
@@ -291,12 +386,19 @@ function EditorWorkspace() {
         captions,
         state_snapshot: { zoomFx, vignetteFx, grainFx },
       });
+      const sbUser = await getCurrentUser().catch(() => null);
+      if (sbUser) {
+        await saveEditPlan({
+          projectId: selectedProjectId,
+          plan: currentEditPlan,
+        }).catch(() => {});
+      }
       setDirty(false);
       setSaveState("saved");
     } catch {
       setSaveState("failed");
     }
-  }, [selectedProjectId, aspectRatio, styleSlug, duration, tracks, captions, zoomFx, vignetteFx, grainFx]);
+  }, [selectedProjectId, aspectRatio, styleSlug, duration, tracks, captions, zoomFx, vignetteFx, grainFx, currentEditPlan]);
 
   useEffect(() => {
     if (!dirty || !selectedProjectId) return;
@@ -441,6 +543,25 @@ function EditorWorkspace() {
     if (!selectedProjectId) return;
     try {
       await handleSave();
+      const sbUser = await getCurrentUser().catch(() => null);
+      if (sbUser) {
+        const saved = await saveEditPlan({
+          projectId: selectedProjectId,
+          plan: currentEditPlan,
+          label: "Pre-export snapshot",
+        });
+        await queueExportJob({
+          projectId: selectedProjectId,
+          editPlanId: saved.id,
+        });
+        pushToast({
+          title: `Remotion MP4 render queued (${aspectRatio})`,
+          tone: "info",
+          href: "/exports",
+          actionLabel: "Open Exports",
+        });
+        return;
+      }
       const job = await api.queueRender({
         project_id: selectedProjectId,
         aspect_ratio: aspectRatio,
@@ -742,53 +863,139 @@ function EditorWorkspace() {
                   </div>
                 )}
                 {leftTab === "Captions" && (
-                  <div className="space-y-2">
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      onClick={handleAutoCaptions}
-                      disabled={!selectedProjectId}
-                      className="w-full"
-                    >
-                      <Sparkles className="h-3.5 w-3.5" /> Auto-generate captions
-                    </Button>
-                    <Button variant="secondary" size="sm" onClick={handleAddCaption} className="w-full">
-                      <Plus className="h-3.5 w-3.5" /> Add caption at playhead
-                    </Button>
-                    {captions.map((c) => (
-                      <div key={c.id} className="space-y-1.5 rounded-control border border-line bg-canvas p-2">
-                        <input
-                          type="text"
-                          value={c.text}
-                          onChange={(e) => {
-                            setCaptions((prev) =>
-                              prev.map((x) => (x.id === c.id ? { ...x, text: e.target.value } : x))
-                            );
-                            setDirty(true);
-                          }}
-                          className="w-full rounded-control border border-line bg-panel px-2 py-1 text-xs text-ink"
-                        />
-                        <select
-                          value={c.animation_preset}
-                          onChange={(e) => {
-                            setCaptions((prev) =>
-                              prev.map((x) =>
-                                x.id === c.id ? { ...x, animation_preset: e.target.value } : x
-                              )
-                            );
-                            setDirty(true);
-                          }}
-                          className="w-full rounded-control border border-line bg-panel px-2 py-1 text-[11px] text-muted"
-                        >
-                          {CAPTION_PRESETS.map((p) => (
-                            <option key={p} value={p}>
-                              {p}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    ))}
-                  </div>
+                  <CaptionsPanel
+                    captions={currentEditPlan.captions}
+                    captionStyle={captionStyle}
+                    onChangeStyle={(next) => {
+                      setCaptionStyle(next);
+                      setDirty(true);
+                    }}
+                    onChangeCaptions={(nextSegs) => {
+                      const nextHighlights: Record<string, PlanCaptionSegment["words"]> = {};
+                      setCaptions((prev) =>
+                        nextSegs.map((seg, idx) => {
+                          nextHighlights[seg.id] = seg.words;
+                          const existing = prev.find((p) => p.id === seg.id);
+                          return (
+                            existing
+                              ? { ...existing, text: seg.text, start_seconds: seg.start, end_seconds: seg.end }
+                              : {
+                                  id: seg.id,
+                                  text: seg.text,
+                                  start_seconds: seg.start,
+                                  end_seconds: seg.end,
+                                  words: seg.words as unknown as Record<string, unknown>[],
+                                  animation_preset: captionStyle.preset,
+                                  style_config: captionStyle as unknown as Record<string, unknown>,
+                                  order_index: idx,
+                                }
+                          );
+                        })
+                      );
+                      setWordHighlights(nextHighlights);
+                      setDirty(true);
+                    }}
+                    onAddCaptionAtPlayhead={handleAddCaption}
+                    onAutoGenerateCaptions={handleAutoCaptions}
+                  />
+                )}
+                {leftTab === "Cuts" && (
+                  <CutsZoomsPanel
+                    plan={currentEditPlan}
+                    playhead={playhead}
+                    reframing={reframing}
+                    onUpdatePlan={(updater) => {
+                      const next = updater(currentEditPlan);
+                      setPlanOverrides((prev) => ({
+                        ...prev,
+                        cuts: next.cuts,
+                        captions: next.captions,
+                        cropKeyframes: next.cropKeyframes,
+                        zooms: next.zooms,
+                      }));
+                      setDirty(true);
+                    }}
+                    onAutoReframe={async () => {
+                      if (!selectedProjectId) return;
+                      setReframing(true);
+                      try {
+                        const res = await api.autoReframe(selectedProjectId);
+                        setPlanOverrides((prev) => ({ ...prev, cropKeyframes: res.cropKeyframes }));
+                        setDirty(true);
+                        pushToast({ title: `Tracked ${res.cropKeyframes.length} face keyframes`, tone: "success" });
+                      } catch (err) {
+                        pushToast({ title: err instanceof Error ? err.message : "Auto-reframe failed", tone: "error" });
+                      } finally {
+                        setReframing(false);
+                      }
+                    }}
+                  />
+                )}
+                {leftTab === "Effects" && (
+                  <EffectsLooksPanel
+                    plan={currentEditPlan}
+                    playhead={playhead}
+                    beforeAfter={beforeAfter}
+                    onToggleBeforeAfter={() => setBeforeAfter((b) => !b)}
+                    aiBusy={aiBusy}
+                    onUpdatePlan={(updater) => {
+                      const next = updater(currentEditPlan);
+                      setPlanOverrides((prev) => ({
+                        ...prev,
+                        effects: next.effects,
+                        color: next.color,
+                        transitions: next.transitions,
+                        audio: next.audio,
+                        layout: next.layout,
+                      }));
+                      setDirty(true);
+                    }}
+                    onOneClickEdit={async (intensity) => {
+                      if (!selectedProjectId) return;
+                      setAiBusy(true);
+                      try {
+                        const res = await api.oneClickEdit(selectedProjectId, intensity);
+                        setPlanOverrides((prev) => ({
+                          ...prev,
+                          cropKeyframes: res.cropKeyframes,
+                          zooms: res.zooms,
+                          color: {
+                            ...currentEditPlan.color,
+                            look: res.look as EditPlan["color"]["look"],
+                            strength: res.lookStrength,
+                          },
+                        }));
+                        setDirty(true);
+                        pushToast({ title: `Applied ${intensity} AI edit`, tone: "success" });
+                      } catch (err) {
+                        pushToast({ title: err instanceof Error ? err.message : "One-click AI edit failed", tone: "error" });
+                      } finally {
+                        setAiBusy(false);
+                      }
+                    }}
+                    onStyleMatchFile={async (file) => {
+                      setAiBusy(true);
+                      try {
+                        const { preset } = await api.styleMatch(file);
+                        const matched = REMOTION_CAPTION_PRESETS.find((p) => p.slug === preset.caption_preset);
+                        if (matched) setCaptionStyle({ ...matched.style, wordsPerLine: preset.words_per_line });
+                        setPlanOverrides((prev) => ({
+                          ...prev,
+                          color: {
+                            ...currentEditPlan.color,
+                            look: preset.look as EditPlan["color"]["look"],
+                            strength: preset.look_strength,
+                          },
+                        }));
+                        setDirty(true);
+                        pushToast({ title: "Style matched from reference video", tone: "success" });
+                      } catch (err) {
+                        pushToast({ title: err instanceof Error ? err.message : "Style match failed", tone: "error" });
+                      } finally {
+                        setAiBusy(false);
+                      }
+                    }}
+                  />
                 )}
                 {leftTab === "Text" && (
                   <Button variant="secondary" size="sm" onClick={handleAddTextOverlay} className="w-full">
@@ -878,82 +1085,39 @@ function EditorWorkspace() {
             className="flex min-w-0 flex-1 flex-col items-center justify-between rounded-panel border border-line bg-black p-4"
           >
             <div className="flex w-full flex-1 items-center justify-center overflow-hidden">
-              <div
-                className={`relative flex items-center justify-center overflow-hidden rounded-clip border border-line bg-canvas ${
-                  aspectRatio === "9:16"
-                    ? "aspect-[9/16] h-full max-h-[380px]"
-                    : aspectRatio === "1:1"
-                    ? "aspect-square h-full max-h-[380px]"
-                    : "aspect-video w-full max-w-[560px]"
-                }`}
-              >
-                {videoUrl ? (
-                  <video
-                    ref={videoRef}
-                    src={videoUrl}
-                    muted={audioTrackMuted}
-                    onTimeUpdate={(e) => setPlayhead(Number(e.currentTarget.currentTime.toFixed(2)))}
-                    onEnded={() => setPlaying(false)}
-                    style={{
-                      opacity: selectedTrackItem?.opacity ?? 1,
-                      transform: `scale(${((selectedTrackItem?.scale ?? 1) * zoomFx).toFixed(2)}) rotate(${
-                        selectedTrackItem?.rotation ?? 0
-                      }deg)`,
-                      transition: "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)",
-                    }}
-                    className="h-full w-full object-cover"
-                  />
-                ) : ytId ? (
-                  <iframe
-                    src={`https://www.youtube.com/embed/${ytId}`}
-                    title={currentProject?.name || "YouTube preview"}
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                    allowFullScreen
-                    className="h-full w-full border-0 bg-black"
-                  />
-                ) : (
-                  <div className="flex flex-col items-center text-muted">
-                    <Film className="h-8 w-8" />
-                    <span className="mt-2 text-xs">No local video preview</span>
-                  </div>
-                )}
-
-                {safeGuides && (
-                  <div className="pointer-events-none absolute inset-4 border border-dashed border-lime/50" />
-                )}
-                {vignetteFx && (
-                  <div
-                    className="pointer-events-none absolute inset-0"
-                    style={{ boxShadow: "inset 0 0 64px rgba(0,0,0,0.72)" }}
-                  />
-                )}
-                {grainFx && <div className="film-grain pointer-events-none absolute inset-0" />}
-
-                {activeCaption && (
-                  <div
-                    key={activeCaption.id}
-                    className={`pointer-events-none absolute bottom-6 left-4 right-4 text-center ${
-                      activeCaption.animation_preset === "slide"
-                        ? "anim-slide"
-                        : activeCaption.animation_preset === "fade"
-                        ? "anim-fade"
-                        : activeCaption.animation_preset === "bounce"
-                        ? "anim-bounce"
-                        : "anim-pop"
-                    }`}
-                  >
-                    <span
-                      className="inline-block rounded bg-black/80 px-3 py-1 font-semibold shadow"
-                      style={{
-                        fontSize: `${Number(activeCaption.style_config?.fontSize || 20)}px`,
-                        color: String(activeCaption.style_config?.color || "#ffffff"),
-                      }}
-                    >
-                      {activeCaption.text}
-                    </span>
-                  </div>
-                )}
-              </div>
+              {videoUrl ? (
+                <RemotionClipPreview
+                  plan={currentEditPlan}
+                  videoSrc={videoUrl}
+                  safeArea={safeGuides}
+                  beforeAfter={beforeAfter}
+                />
+              ) : (
+                <div
+                  className={`relative flex items-center justify-center overflow-hidden rounded-clip border border-line bg-canvas ${
+                    aspectRatio === "9:16"
+                      ? "aspect-[9/16] h-full max-h-[380px]"
+                      : aspectRatio === "1:1"
+                      ? "aspect-square h-full max-h-[380px]"
+                      : "aspect-video w-full max-w-[560px]"
+                  }`}
+                >
+                  {ytId ? (
+                    <iframe
+                      src={`https://www.youtube.com/embed/${ytId}`}
+                      title={currentProject?.name || "YouTube preview"}
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      allowFullScreen
+                      className="h-full w-full border-0 bg-black"
+                    />
+                  ) : (
+                    <div className="flex flex-col items-center text-muted">
+                      <Film className="h-8 w-8" />
+                      <span className="mt-2 text-xs">No local video preview</span>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="mt-3 flex w-full items-center justify-between border-t border-line pt-2.5 text-xs">

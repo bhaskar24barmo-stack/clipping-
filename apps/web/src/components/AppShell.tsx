@@ -24,6 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { getCurrentUser, signOutUser } from "@/lib/supabase-studio";
 import { RenderJob, SystemStatus } from "@/lib/types";
 import { CommandMenu } from "./CommandMenu";
 import { useToast } from "./ui/ToastProvider";
@@ -57,7 +58,14 @@ export function AppShell({ children, onNewProject, fullBleed = false }: AppShell
   const [cmdOpen, setCmdOpen] = useState(false);
   const [sysStatus, setSysStatus] = useState<SystemStatus | null>(null);
   const [activeJobs, setActiveJobs] = useState<RenderJob[]>([]);
+  const [sbEmail, setSbEmail] = useState<string | null>(null);
   const prevJobStatuses = useRef<Record<string, string>>({});
+
+  useEffect(() => {
+    getCurrentUser()
+      .then((u) => setSbEmail(u?.email ?? null))
+      .catch(() => {});
+  }, []);
 
   // Remember collapsed sidebar state
   useEffect(() => {
@@ -270,6 +278,27 @@ export function AppShell({ children, onNewProject, fullBleed = false }: AppShell
           </button>
 
           <div className="flex items-center gap-2.5">
+            {sbEmail ? (
+              <button
+                type="button"
+                onClick={async () => {
+                  await signOutUser();
+                  setSbEmail(null);
+                }}
+                title="Sign out"
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-control border border-line bg-panel px-2.5 py-1.5 text-xs text-muted hover:text-ink"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-lime" />
+                <span className="max-w-[120px] truncate">{sbEmail}</span>
+              </button>
+            ) : (
+              <Link
+                href="/login"
+                className="inline-flex items-center rounded-control border border-line bg-panel px-2.5 py-1.5 text-xs text-muted hover:border-white/20 hover:text-ink"
+              >
+                Sign in
+              </Link>
+            )}
             {activeJobs.length > 0 && (
               <Link
                 href="/exports"
