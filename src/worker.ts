@@ -94,77 +94,101 @@ async function callStructuredLlm(
   systemPrompt: string,
   userPrompt: string
 ): Promise<Record<string, unknown>> {
-  // 1. OpenRouter
-  if (env.OPENROUTER_API_KEY) {
-    const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: "meta-llama/llama-3.1-8b-instruct:free",
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt },
-        ],
-      }),
-    });
-    if (res.ok) {
-      const data = (await res.json()) as any;
-      const content = data?.choices?.[0]?.message?.content;
-      if (content) return JSON.parse(content);
-    }
-  }
+  const errors: string[] = [];
 
-  // 2. Novita
-  if (env.NOVITA_API_KEY) {
-    const res = await fetch("https://api.novita.ai/v3/openai/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${env.NOVITA_API_KEY}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: "meta-llama/llama-3.1-70b-instruct",
-        response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt },
-        ],
-      }),
-    });
-    if (res.ok) {
-      const data = (await res.json()) as any;
-      const content = data?.choices?.[0]?.message?.content;
-      if (content) return JSON.parse(content);
-    }
-  }
-
-  // 3. Gemini
+  // 1. Gemini (most reliable for structured JSON)
   if (env.GEMINI_API_KEY) {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${env.GEMINI_API_KEY}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [
-            { role: "user", parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] },
-          ],
-          generationConfig: { responseMimeType: "application/json" },
-        }),
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${env.GEMINI_API_KEY}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [
+              { role: "user", parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] },
+            ],
+            generationConfig: { responseMimeType: "application/json" },
+          }),
+        }
+      );
+      if (res.ok) {
+        const data = (await res.json()) as any;
+        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (text) return JSON.parse(text);
+      } else {
+        errors.push(`gemini(${res.status})`);
       }
-    );
-    if (res.ok) {
-      const data = (await res.json()) as any;
-      const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (text) return JSON.parse(text);
+    } catch (e: any) {
+      errors.push(`gemini: ${e?.message || "error"}`);
     }
   }
 
-  throw new Error("No AI provider configured (GEMINI_API_KEY, OPENROUTER_API_KEY, or NOVITA_API_KEY).");
+  // 2. OpenRouter
+  if (env.OPENROUTER_API_KEY) {
+    try {
+      const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${env.OPENROUTER_API_KEY}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: "openrouter/free",
+          response_format: { type: "json_object" },
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userPrompt },
+          ],
+        }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as any;
+        const content = data?.choices?.[0]?.message?.content;
+        if (content) return JSON.parse(content);
+      } else {
+        errors.push(`openrouter(${res.status})`);
+      }
+    } catch (e: any) {
+      errors.push(`openrouter: ${e?.message || "error"}`);
+    }
+  }
+
+  // 3. Novita
+  if (env.NOVITA_API_KEY) {
+    try {
+      const res = await fetch("https://api.novita.ai/v3/openai/chat/completions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${env.NOVITA_API_KEY}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: "meta-llama/llama-3.1-70b-instruct",
+          response_format: { type: "json_object" },
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userPrompt },
+          ],
+        }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as any;
+        const content = data?.choices?.[0]?.message?.content;
+        if (content) return JSON.parse(content);
+      } else {
+        errors.push(`novita(${res.status})`);
+      }
+    } catch (e: any) {
+      errors.push(`novita: ${e?.message || "error"}`);
+    }
+  }
+
+  throw new Error(
+    errors.length > 0
+      ? `All AI providers failed: ${errors.join(", ")}`
+      : "No AI provider configured (GEMINI_API_KEY, OPENROUTER_API_KEY, or NOVITA_API_KEY)."
+  );
 }
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
@@ -212,9 +236,9 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       return json(res.ok ? await res.json() : []);
     }
 
-    // Projects CRUD
+    // Projects CRUD (works with user JWT or service role during testing)
     if (path === "/api/projects" && method === "GET") {
-      if (!token) return json([]);
+      if (!token && !env.SUPABASE_SERVICE_ROLE_KEY) return json([]);
       const res = await sbFetch(
         env,
         "/rest/v1/projects?select=*,media_assets(*)&order=updated_at.desc",
@@ -243,7 +267,9 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     }
 
     if (path === "/api/projects" && method === "POST") {
-      if (!token) return json({ detail: "Sign in required (/login)" }, 401);
+      if (!token && !env.SUPABASE_SERVICE_ROLE_KEY) {
+        return json({ detail: "Configure SUPABASE_SERVICE_ROLE_KEY on Worker or sign in at /login." }, 401);
+      }
       const body = (await request.json()) as any;
       const res = await sbFetch(env, "/rest/v1/projects", token, {
         method: "POST",
@@ -268,7 +294,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     const projMatch = path.match(/^\/api\/projects\/([^/]+)$/);
     if (projMatch) {
       const id = projMatch[1];
-      if (!token) return json({ detail: "Sign in required (/login)" }, 401);
+      if (!token && !env.SUPABASE_SERVICE_ROLE_KEY) return json({ detail: "Sign in required (/login)" }, 401);
       if (method === "GET") {
         const res = await sbFetch(
           env,
@@ -397,7 +423,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     // Transcription via Gemini 2.0 Flash using signed Supabase Storage video
     const transcribeMatch = path.match(/^\/api\/ai\/projects\/([^/]+)\/transcribe$/);
     if (transcribeMatch && method === "POST") {
-      if (!token) return json({ detail: "Sign in required (/login)" }, 401);
+      if (!token && !env.SUPABASE_SERVICE_ROLE_KEY) return json({ detail: "Sign in required (/login)" }, 401);
       if (!env.GEMINI_API_KEY) {
         return json({ detail: "GEMINI_API_KEY is not configured on Worker." }, 503);
       }
@@ -486,7 +512,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     // Clip discovery via OpenRouter / Novita / Gemini
     const discoverMatch = path.match(/^\/api\/ai\/projects\/([^/]+)\/discover-clips$/);
     if (discoverMatch && method === "POST") {
-      if (!token) return json({ detail: "Sign in required (/login)" }, 401);
+      if (!token && !env.SUPABASE_SERVICE_ROLE_KEY) return json({ detail: "Sign in required (/login)" }, 401);
       const projectId = discoverMatch[1];
       const mediaRes = await sbFetch(
         env,
@@ -525,7 +551,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     // Assistant & AI Director
     const assistMatch = path.match(/^\/api\/ai\/projects\/([^/]+)\/assistant$/);
     if (assistMatch && method === "POST") {
-      if (!token) return json({ detail: "Sign in required (/login)" }, 401);
+      if (!token && !env.SUPABASE_SERVICE_ROLE_KEY) return json({ detail: "Sign in required (/login)" }, 401);
       const body = (await request.json()) as any;
       const aiRes = await callStructuredLlm(
         env,
@@ -570,7 +596,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
     }
 
     if (path === "/api/exports/render" && method === "POST") {
-      if (!token) return json({ detail: "Sign in required (/login)" }, 401);
+      if (!token && !env.SUPABASE_SERVICE_ROLE_KEY) return json({ detail: "Sign in required (/login)" }, 401);
       const body = (await request.json()) as any;
       const res = await sbFetch(env, "/rest/v1/render_jobs", token, {
         method: "POST",

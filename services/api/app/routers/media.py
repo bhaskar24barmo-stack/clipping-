@@ -154,8 +154,56 @@ async def register_external_source(payload: ExternalSourceRegister, db: Session 
     except HTTPException:
         raise
     except Exception:
-        # Keep as external_url reference if remote stream is not a direct video file
         pass
+
+    # If direct HTTP stream was not a video/* file, try yt-dlp for authorized public video URLs
+    duration_sec = None
+    width_px = None
+    height_px = None
+    if not meta_extra["downloaded"]:
+        try:
+            import asyncio
+            import yt_dlp  # type: ignore
+
+            rel_dir = Path("projects") / project.id / "media"
+            target_dir = (settings.storage_path / rel_dir).resolve()
+            target_dir.mkdir(parents=True, exist_ok=True)
+            file_id = str(uuid.uuid4())
+            out_tmpl = str(target_dir / f"{file_id}.%(ext)s")
+
+            def _dl():
+                ydl_opts = {
+                    "format": "best[ext=mp4]/best",
+                    "outtmpl": out_tmpl,
+                    "noplaylist": True,
+                    "quiet": True,
+                    "no_warnings": True,
+                    "max_filesize": settings.max_upload_bytes,
+                }
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    return ydl.extract_info(payload.source_url, download=True)
+
+            info = await asyncio.to_thread(_dl)
+            if info:
+                ext = info.get("ext") or "mp4"
+                dl_path = target_dir / f"{file_id}.{ext}"
+                if not dl_path.exists():
+                    matches = list(target_dir.glob(f"{file_id}.*"))
+                    if matches:
+                        dl_path = matches[0]
+                if dl_path.exists() and dl_path.stat().st_size > 0:
+                    storage_rel = str(rel_dir / dl_path.name).replace("\\", "/")
+                    mime_type = f"video/{dl_path.suffix.lstrip('.') or 'mp4'}"
+                    file_size = dl_path.stat().st_size
+                    duration_sec = info.get("duration")
+                    width_px = info.get("width")
+                    height_px = info.get("height")
+                    meta_extra["downloaded"] = True
+        except Exception as exc:
+            meta_extra["download_error"] = str(exc)[:240]
+
+    if duration_sec:
+        project.duration_seconds = float(duration_sec)
 
     asset = MediaAsset(
         project_id=project.id,
@@ -163,6 +211,9 @@ async def register_external_source(payload: ExternalSourceRegister, db: Session 
         storage_path=storage_rel,
         mime_type=mime_type,
         file_size_bytes=file_size,
+        duration_seconds=float(duration_sec) if duration_sec else None,
+        width=int(width_px) if width_px else None,
+        height=int(height_px) if height_px else None,
         asset_role="source",
         metadata_json=meta_extra,
     )
