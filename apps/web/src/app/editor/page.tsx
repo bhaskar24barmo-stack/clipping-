@@ -484,6 +484,48 @@ function EditorWorkspace() {
     pushHistory(nextTracks, captions);
   };
 
+  const handleAutoCaptions = async () => {
+    if (!selectedProjectId) return;
+    setSaveState("saving");
+    try {
+      let tr = await api.getTranscript(selectedProjectId);
+      if (!tr) {
+        tr = await api.transcribeProject(selectedProjectId);
+      }
+      if (!tr || !tr.segments || tr.segments.length === 0) {
+        pushToast({
+          title: "No speech segments found in transcript.",
+          tone: "error",
+        });
+        setSaveState("idle");
+        return;
+      }
+      const generated: CaptionSegment[] = tr.segments
+        .filter((s) => s.text.trim().length > 0)
+        .slice(0, 80)
+        .map((s, idx) => ({
+          id: `auto-cap-${Date.now()}-${idx}`,
+          start_seconds: Number(s.start.toFixed(2)),
+          end_seconds: Number(Math.max(s.start + 0.5, s.end).toFixed(2)),
+          text: s.text.trim(),
+          words: [],
+          animation_preset: "pop",
+          style_config: { color: "#ffffff", fontSize: 22 },
+        }));
+      pushHistory(tracks, generated);
+      pushToast({
+        title: `Generated ${generated.length} synced captions.`,
+        tone: "success",
+      });
+    } catch (err) {
+      pushToast({
+        title: err instanceof Error ? err.message : "Auto-captions failed.",
+        tone: "error",
+      });
+      setSaveState("failed");
+    }
+  };
+
   const handleAddCaption = () => {
     const nextCap: CaptionSegment = {
       id: `cap-${Date.now()}`,
@@ -701,6 +743,15 @@ function EditorWorkspace() {
                 )}
                 {leftTab === "Captions" && (
                   <div className="space-y-2">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={handleAutoCaptions}
+                      disabled={!selectedProjectId}
+                      className="w-full"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" /> Auto-generate captions
+                    </Button>
                     <Button variant="secondary" size="sm" onClick={handleAddCaption} className="w-full">
                       <Plus className="h-3.5 w-3.5" /> Add caption at playhead
                     </Button>

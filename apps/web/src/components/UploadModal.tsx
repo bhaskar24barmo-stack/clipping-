@@ -127,11 +127,13 @@ export function UploadModal({ open, onClose, onCreated }: UploadModalProps) {
             router.push(`/editor?projectId=${project.id}`);
             return;
           } catch {
-            // Fall through to project page if backend AI/FFmpeg is not configured
+            handleClose();
+            router.push(`/clipper?projectId=${project.id}`);
+            return;
           }
         }
         handleClose();
-        router.push(`/projects/${project.id}`);
+        router.push(`/clipper?projectId=${project.id}`);
       } catch (err) {
         setError(err instanceof Error ? err.message : "Failed to register external source.");
         setUploading(false);
@@ -183,11 +185,13 @@ export function UploadModal({ open, onClose, onCreated }: UploadModalProps) {
           router.push(`/editor?projectId=${project.id}`);
           return;
         } catch {
-          // Fall through if backend AI/FFmpeg is not configured
+          handleClose();
+          router.push(`/clipper?projectId=${project.id}`);
+          return;
         }
       }
       handleClose();
-      if (file) router.push(`/projects/${project.id}`);
+      if (file) router.push(`/clipper?projectId=${project.id}`);
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
         setError("Upload cancelled.");

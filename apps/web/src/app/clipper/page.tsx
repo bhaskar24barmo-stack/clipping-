@@ -129,13 +129,33 @@ function ClipperWorkspace() {
 
   const handleDecision = useCallback(
     async (id: string, status: "approved" | "rejected" | "suggested") => {
-      await api.decideCandidate(id, status);
+      await api.decideCandidate(id, status, selectedId);
       setCandidates((prev) => prev.map((c) => (c.id === id ? { ...c, status } : c)));
       if (status === "rejected") setLastRejectedId(id);
       else if (lastRejectedId === id) setLastRejectedId(null);
     },
-    [lastRejectedId]
+    [lastRejectedId, selectedId]
   );
+
+  const handleCreateClipAtPlayhead = () => {
+    if (!selectedId) return;
+    const start = Math.max(0, Number(currentTime.toFixed(1)));
+    const maxDur = currentProject?.duration_seconds || start + 30;
+    const end = Math.min(maxDur, start + 30);
+    const created: ClipCandidate = {
+      id: `clip-${Date.now()}`,
+      project_id: selectedId,
+      title: `Clip ${candidates.length + 1} (${formatDuration(start)}–${formatDuration(end)})`,
+      rationale: "Created manually at playhead in Cutting Room.",
+      start_seconds: start,
+      end_seconds: end > start + 1 ? end : start + 15,
+      intelligence_score: 0,
+      score_breakdown: {},
+      status: "approved",
+    };
+    const next = api.saveLocalCandidate(selectedId, created);
+    setCandidates(next);
+  };
 
   // Keyboard: J/K between clips, A approve, R reject
   useEffect(() => {
@@ -221,6 +241,14 @@ function ClipperWorkspace() {
                   <Scissors className="h-3.5 w-3.5" />
                 )}
                 Find clips
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={handleCreateClipAtPlayhead}
+                disabled={!selectedId}
+              >
+                <Scissors className="h-3.5 w-3.5" />
+                Cut 30s at playhead
               </Button>
               <Button
                 variant="secondary"

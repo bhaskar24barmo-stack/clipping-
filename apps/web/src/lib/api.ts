@@ -28,6 +28,28 @@ export const API_BASE = DEFAULT_API_BASE;
 
 const LOCAL_PROJECTS_KEY = "barmo_local_projects_v1";
 const LOCAL_EDITOR_KEY = "barmo_local_editor_v1";
+const LOCAL_CANDIDATES_KEY = "barmo_local_candidates_v1";
+
+function readLocalCandidates(projectId: string): ClipCandidate[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const all = JSON.parse(localStorage.getItem(LOCAL_CANDIDATES_KEY) || "{}") as Record<string, ClipCandidate[]>;
+    return all[projectId] || [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalCandidates(projectId: string, list: ClipCandidate[]) {
+  if (typeof window === "undefined") return;
+  try {
+    const all = JSON.parse(localStorage.getItem(LOCAL_CANDIDATES_KEY) || "{}") as Record<string, ClipCandidate[]>;
+    all[projectId] = list;
+    localStorage.setItem(LOCAL_CANDIDATES_KEY, JSON.stringify(all));
+  } catch {
+    // ignore
+  }
+}
 
 const DEFAULT_STYLES: StylePreset[] = [
   { id: "s1", slug: "cinematic", name: "Cinematic", category: "Storytelling", description: "Warm filmic grade, controlled dissolves, subtle zoom.", config: {}, is_system: true },
@@ -135,23 +157,29 @@ export const api = {
     try {
       return await request<Project[]>("/api/projects");
     } catch {
+      const local = readLocalProjects();
       if (isSupabaseConfigured()) {
         try {
           const rows = await supabaseRest<Project[]>(
             "projects?select=*,media_assets(*)&order=updated_at.desc"
           );
-          return rows.map((r) => ({ ...r, media_assets: r.media_assets || [] }));
+          const merged = new Map<string, Project>();
+          for (const r of rows) merged.set(r.id, { ...r, media_assets: r.media_assets || [] });
+          for (const l of local) if (!merged.has(l.id)) merged.set(l.id, l);
+          return Array.from(merged.values());
         } catch {
-          // fall back to localStorage if Supabase tables are not created yet
+          // fall back to localStorage
         }
       }
-      return readLocalProjects();
+      return local;
     }
   },
   getProject: async (id: string) => {
     try {
       return await request<Project>(`/api/projects/${id}`);
     } catch {
+      const localHit = readLocalProjects().find((p) => p.id === id);
+      if (localHit) return localHit;
       if (isSupabaseConfigured()) {
         try {
           const rows = await supabaseRest<Project[]>(
@@ -162,9 +190,7 @@ export const api = {
           // ignore
         }
       }
-      const found = readLocalProjects().find((p) => p.id === id);
-      if (!found) throw new Error("Project not found.");
-      return found;
+      throw new Error("Project not found.");
     }
   },
   createProject: async (payload: {
@@ -179,25 +205,8 @@ export const api = {
         body: JSON.stringify(payload),
       });
     } catch {
-      if (isSupabaseConfigured()) {
-        try {
-          const created = await supabaseRest<Project[]>("projects", {
-            method: "POST",
-            body: JSON.stringify({
-              name: payload.name,
-              description: payload.description || null,
-              aspect_ratio: payload.aspect_ratio || "9:16",
-              active_style_slug: payload.active_style_slug || "cinematic",
-              status: "draft",
-            }),
-          });
-          if (created[0]) return { ...created[0], media_assets: [] };
-        } catch {
-          // fall back to localStorage
-        }
-      }
       const now = new Date().toISOString();
-      const proj: Project = {
+      let proj: Project = {
         id: `local-${Date.now()}`,
         name: payload.name,
         description: payload.description || null,
@@ -214,6 +223,23 @@ export const api = {
         created_at: now,
         updated_at: now,
       };
+      if (isSupabaseConfigured()) {
+        try {
+          const created = await supabaseRest<Project[]>("projects", {
+            method: "POST",
+            body: JSON.stringify({
+              name: payload.name,
+              description: payload.description || null,
+              aspect_ratio: payload.aspect_ratio || "9:16",
+              active_style_slug: payload.active_style_slug || "cinematic",
+              status: "draft",
+            }),
+          });
+          if (created[0]) proj = { ...created[0], media_assets: [] };
+        } catch {
+          // keep local id
+        }
+      }
       writeLocalProjects([proj, ...readLocalProjects()]);
       return proj;
     }
@@ -351,8 +377,20 @@ export const api = {
     try {
       return await request<ClipCandidate[]>(`/api/ai/projects/${projectId}/candidates`);
     } catch {
-      return [];
+      return readLocalCandidates(projectId);
     }
+  },
+  saveLocalCandidate: (projectId: string, candidate: ClipCandidate) => {
+    const existing = readLocalCandidates(projectId);
+    const updated = [candidate, ...existing.filter((c) => c.id !== candidate.id)];
+    writeLocalCandidates(projectId, updated);
+    const projs = readLocalProjects().map((p) =>
+      p.id === projectId
+        ? { ...p, clips_count: updated.filter((c) => c.status === "approved").length }
+        : p
+    );
+    writeLocalProjects(projs);
+    return updated;
   },
   discoverClips: (projectId: string) =>
     request<ClipCandidate[]>(`/api/ai/projects/${projectId}/discover-clips`, {
@@ -367,13 +405,25 @@ export const api = {
     }>(`/api/ai/projects/${projectId}/auto-pipeline`, {
       method: "POST",
     }),
-  decideCandidate: async (candidateId: string, status: "approved" | "rejected" | "suggested") => {
+  decideCandidate: async (candidateId: string, status: "approved" | "rejected" | "suggested", projectId?: string) => {
     try {
       return await request<{ id: string; status: string }>(`/api/ai/candidates/${candidateId}`, {
         method: "PATCH",
         body: JSON.stringify({ status }),
       });
     } catch {
+      if (projectId) {
+        const list = readLocalCandidates(projectId).map((c) =>
+          c.id === candidateId ? { ...c, status } : c
+        );
+        writeLocalCandidates(projectId, list);
+        const projs = readLocalProjects().map((p) =>
+          p.id === projectId
+            ? { ...p, clips_count: list.filter((c) => c.status === "approved").length }
+            : p
+        );
+        writeLocalProjects(projs);
+      }
       return { id: candidateId, status };
     }
   },
