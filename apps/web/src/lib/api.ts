@@ -1,5 +1,5 @@
 import { extractYouTubeId } from "./format";
-import { isSupabaseConfigured, supabaseRest } from "./supabase";
+import { getAccessToken, isSupabaseConfigured, supabaseRest } from "./supabase";
 import {
   BrandProfile,
   ClipCandidate,
@@ -14,7 +14,7 @@ import {
 } from "./types";
 
 export const DEFAULT_API_BASE =
-  process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") || "http://localhost:8000";
+  process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") || "";
 
 export function getApiBase(): string {
   if (typeof window !== "undefined") {
@@ -87,18 +87,20 @@ export function mediaUrl(path: string | null | undefined): string | null {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
+  const token = await getAccessToken().catch(() => null);
   try {
     res = await fetch(`${getApiBase()}${path}`, {
       ...init,
       headers: {
         "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(init?.headers || {}),
       },
       cache: "no-store",
     });
   } catch {
     throw new Error(
-      "Processing backend (FastAPI + FFmpeg) is offline. Run services/api locally on port 8000 or set NEXT_PUBLIC_API_URL."
+      "Server API unreachable. Check your connection or backend URL in Settings."
     );
   }
 
