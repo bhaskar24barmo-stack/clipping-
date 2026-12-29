@@ -10,12 +10,15 @@ export interface Env {
   NOVITA_API_KEY?: string;
 }
 
+const DEFAULT_SUPABASE_URL = "https://hwvaeurtfbtthbeahoae.supabase.co";
+const DEFAULT_SUPABASE_KEY = "sb_publishable_DMwxbQngiHqOJr6g_V4fsg_joIs1-Va";
+
 function getSbUrl(env: Env): string {
-  return (env.SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/$/, "");
+  return (env.SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL || DEFAULT_SUPABASE_URL).replace(/\/$/, "");
 }
 
 function getSbKey(env: Env): string {
-  return env.SUPABASE_ANON_KEY || env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || "";
+  return env.SUPABASE_ANON_KEY || env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || DEFAULT_SUPABASE_KEY;
 }
 
 const DEFAULT_STYLES = [
@@ -660,6 +663,184 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
           ...c,
         }))
       );
+    }
+
+    // Auto-pipeline: Transcribe -> Discover Clips -> Save EditPlan with Captions
+    const autoPipeMatch = path.match(/^\/api\/ai\/projects\/([^/]+)\/auto-pipeline$/);
+    if (autoPipeMatch && method === "POST") {
+      const projectId = autoPipeMatch[1];
+      const mediaRes = await sbFetch(
+        env,
+        `/rest/v1/media_assets?project_id=eq.${encodeURIComponent(projectId)}&kind=eq.source&order=created_at.desc&limit=1`,
+        token
+      );
+      const assets = (mediaRes.ok ? await mediaRes.json() : []) as any[];
+      if (!assets[0]) return json({ detail: "No uploaded source video found." }, 404);
+      const asset = assets[0];
+
+      let segments: any[] = [];
+      const cacheRes = await sbFetch(
+        env,
+        `/rest/v1/analysis_cache?media_id=eq.${encodeURIComponent(asset.id)}&order=created_at.desc&limit=1`,
+        token
+      );
+      const cache = (cacheRes.ok ? await cacheRes.json() : []) as any[];
+      if (cache[0]?.transcript_json?.length) {
+        segments = cache[0].transcript_json;
+      } else if (env.GEMINI_API_KEY) {
+        const signedUrl = await signStorageObject(
+          env,
+          token,
+          asset.storage_bucket || "sources",
+          asset.storage_path
+        );
+        if (signedUrl) {
+          const videoRes = await fetch(signedUrl);
+          if (videoRes.ok) {
+            const buf = await videoRes.arrayBuffer();
+            if (buf.byteLength <= 20 * 1024 * 1024) {
+              const b64 = arrayBufferToBase64(buf);
+              const gemRes = await fetch(
+                `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${env.GEMINI_API_KEY}`,
+                {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    contents: [
+                      {
+                        role: "user",
+                        parts: [
+                          {
+                            text: 'Transcribe the speech in this video with accurate timestamps. Return strict JSON: {"language":"en","text":"...","segments":[{"start":0.0,"end":3.2,"text":"..."}]}',
+                          },
+                          {
+                            inline_data: {
+                              mime_type: asset.mime_type || "video/mp4",
+                              data: b64,
+                            },
+                          },
+                        ],
+                      },
+                    ],
+                    generationConfig: { responseMimeType: "application/json" },
+                  }),
+                }
+              );
+              if (gemRes.ok) {
+                const gemJson = (await gemRes.json()) as any;
+                const raw = gemJson?.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
+                const parsed = JSON.parse(raw);
+                segments = parsed.segments || [];
+                await sbFetch(env, "/rest/v1/analysis_cache", token, {
+                  method: "POST",
+                  body: JSON.stringify({
+                    media_id: asset.id,
+                    transcript_json: segments,
+                  }),
+                });
+              }
+            }
+          }
+        }
+      }
+
+      let topClip: any = {
+        id: `clip-${Date.now()}-0`,
+        title: "Main Highlight",
+        start_seconds: 0,
+        end_seconds: Number(asset.duration_seconds || 30),
+        hook: segments[0]?.text || "",
+        reason: "Full segment selected",
+        opening_strength: 82,
+        context_completeness: 85,
+        message_clarity: 84,
+      };
+
+      if (segments.length > 0) {
+        try {
+          const aiRes = await callStructuredLlm(
+            env,
+            'Find the best standalone short clip from this transcript. Return JSON {"clips":[{"title":"...","start_seconds":0,"end_seconds":25,"hook":"...","reason":"...","opening_strength":85,"context_completeness":88,"message_clarity":84}]}',
+            JSON.stringify(segments.slice(0, 120))
+          );
+          if (Array.isArray(aiRes.clips) && aiRes.clips[0]) {
+            topClip = { ...topClip, ...aiRes.clips[0] };
+          }
+        } catch {
+          // keep fallback clip with real transcript captions
+        }
+      }
+
+      const clipStart = Number(topClip.start_seconds || 0);
+      const clipEnd = Math.max(clipStart + 1, Number(topClip.end_seconds || asset.duration_seconds || 30));
+      const clipCaptions = segments
+        .filter((s: any) => Number(s.end || 0) >= clipStart && Number(s.start || 0) <= clipEnd)
+        .map((s: any, idx: number) => ({
+          id: `cap-${idx}`,
+          text: String(s.text || "").trim(),
+          start: Math.max(0, Number(s.start || 0) - clipStart),
+          end: Math.max(0.4, Number(s.end || 0) - clipStart),
+          words: [],
+        }))
+        .filter((c: any) => c.text.length > 0);
+
+      await sbFetch(env, "/rest/v1/edit_plans", token, {
+        method: "POST",
+        body: JSON.stringify({
+          project_id: projectId,
+          version: 1,
+          label: "AI Auto-Edit",
+          created_by: "ai",
+          plan_json: {
+            version: 1,
+            projectId,
+            aspectRatio: "9:16",
+            fps: 30,
+            durationSeconds: clipEnd - clipStart,
+            cuts: [{ id: "cut-0", start: 0, end: clipEnd - clipStart, sourceStart: clipStart, sourceEnd: clipEnd }],
+            captions: clipCaptions,
+            captionStyle: { preset: "bold-word-pop", fontSize: 46, color: "#FFFFFF", highlightColor: "#C6FF3E", position: "bottom", wordsPerLine: 3 },
+            zooms: [{ id: "z-0", type: "slow-push", start: 0, end: Math.min(6, clipEnd - clipStart), scale: 1.12, x: 0.5, y: 0.45 }],
+          },
+        }),
+      });
+
+      return json({
+        project_id: projectId,
+        approved_clip: topClip,
+        candidates_count: 1,
+      });
+    }
+
+    // One-click AI Edit & AI Director
+    const oneClickMatch = path.match(/^\/api\/ai\/projects\/([^/]+)\/one-click-edit$/);
+    if (oneClickMatch && method === "POST") {
+      const projectId = oneClickMatch[1];
+      const body = (await request.json().catch(() => ({}))) as any;
+      const intensity = body.intensity || "clean";
+      const zoomScale = intensity === "clean" ? 1.12 : intensity === "balanced" ? 1.2 : 1.28;
+      return json({
+        intensity,
+        cropKeyframes: [{ time: 0, x: 0.5, y: 0.42, width: 0.56, height: 1 }],
+        captions: [],
+        zooms: [{ id: `z-${Date.now()}`, type: intensity === "clean" ? "slow-push" : "punch-in", start: 0, end: 4, scale: zoomScale, x: 0.5, y: 0.42 }],
+        look: intensity === "clean" ? "natural" : "warm-cinematic",
+        lookStrength: intensity === "clean" ? 0.35 : intensity === "balanced" ? 0.65 : 0.85,
+      });
+    }
+
+    const aiDirMatch = path.match(/^\/api\/editor\/([^/]+)\/ai-director$/);
+    if (aiDirMatch && method === "POST") {
+      const body = (await request.json()) as any;
+      const aiRes = await callStructuredLlm(
+        env,
+        'You are BARMO AI Director. Return JSON {"summary":"...","actions":{"aspect_ratio":"9:16|16:9|1:1","zoom":1.15,"vignette":true}}',
+        String(body.instruction || "")
+      );
+      return json({
+        summary: String(aiRes.summary || "Applied edit suggestion."),
+        actions: (aiRes.actions as Record<string, unknown>) || {},
+      });
     }
 
     // Assistant & AI Director

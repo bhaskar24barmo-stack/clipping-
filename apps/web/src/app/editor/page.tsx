@@ -303,6 +303,7 @@ function EditorWorkspace() {
   const [beforeAfter, setBeforeAfter] = useState(false);
   const [reframing, setReframing] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
+  const [mobileSheet, setMobileSheet] = useState<"Captions" | "Cuts" | "Effects" | "Text" | "Styles" | null>(null);
 
   const currentEditPlan = useMemo<EditPlan>(() => {
     const videoTrack = tracks.find((t) => t.track_type === "video");
@@ -833,13 +834,13 @@ function EditorWorkspace() {
           {/* LEFT PANEL (280px) */}
           {leftOpen && (
             <aside className="panel-surface hidden w-[280px] shrink-0 flex-col overflow-hidden rounded-panel lg:flex">
-              <div className="flex border-b border-line px-1">
+              <div className="flex overflow-x-auto border-b border-line px-1">
                 {LEFT_TABS.map((t) => (
                   <button
                     key={t.id}
                     type="button"
                     onClick={() => setLeftTab(t.id)}
-                    className={`flex-1 truncate px-1 py-2.5 text-[11px] font-medium ${
+                    className={`shrink-0 px-2.5 py-2.5 text-[11px] font-medium ${
                       leftTab === t.id
                         ? "border-b-2 border-lime text-ink"
                         : "text-muted hover:text-ink"
@@ -1518,6 +1519,155 @@ function EditorWorkspace() {
             </div>
           </div>
         </div>
+
+        {/* CapCut-style Mobile Bottom Tool Dock */}
+        <div className="flex items-center justify-between gap-1.5 overflow-x-auto rounded-panel border border-line bg-panel px-2 py-2 lg:hidden">
+          {(["Captions", "Cuts", "Effects", "Text", "Styles"] as const).map((tool) => (
+            <button
+              key={tool}
+              type="button"
+              onClick={() => setMobileSheet((prev) => (prev === tool ? null : tool))}
+              className={`shrink-0 rounded-control px-3 py-2 text-xs font-medium transition-colors ${
+                mobileSheet === tool
+                  ? "bg-lime text-black"
+                  : "bg-canvas text-ink hover:bg-raised"
+              }`}
+            >
+              {tool}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={handleSplitSelected}
+            className="shrink-0 rounded-control bg-canvas px-3 py-2 text-xs font-medium text-ink"
+          >
+            Split
+          </button>
+          <button
+            type="button"
+            onClick={handleUndo}
+            disabled={history.length === 0}
+            className="shrink-0 rounded-control bg-canvas px-3 py-2 text-xs font-medium text-muted disabled:opacity-40"
+          >
+            Undo
+          </button>
+        </div>
+
+        {/* Mobile Slide-Up Editing Sheet */}
+        {mobileSheet && (
+          <div className="fixed inset-x-0 bottom-16 z-40 max-h-[58vh] overflow-y-auto rounded-t-2xl border-t border-line bg-panel p-4 shadow-2xl lg:hidden">
+            <div className="mb-3 flex items-center justify-between border-b border-line pb-2">
+              <span className="font-display text-sm font-semibold text-ink">
+                {mobileSheet}
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileSheet(null)}
+                className="rounded-control bg-canvas px-2.5 py-1 text-xs text-muted hover:text-ink"
+              >
+                Done
+              </button>
+            </div>
+            {mobileSheet === "Captions" && (
+              <CaptionsPanel
+                captions={currentEditPlan.captions}
+                captionStyle={captionStyle}
+                onChangeStyle={(next) => {
+                  setCaptionStyle(next);
+                  setDirty(true);
+                }}
+                onChangeCaptions={(nextSegs) => {
+                  const nextHighlights: Record<string, PlanCaptionSegment["words"]> = {};
+                  setCaptions((prev) =>
+                    nextSegs.map((seg, idx) => {
+                      nextHighlights[seg.id] = seg.words;
+                      const existing = prev.find((p) => p.id === seg.id);
+                      return existing
+                        ? { ...existing, text: seg.text, start_seconds: seg.start, end_seconds: seg.end }
+                        : {
+                            id: seg.id,
+                            text: seg.text,
+                            start_seconds: seg.start,
+                            end_seconds: seg.end,
+                            words: seg.words as unknown as Record<string, unknown>[],
+                            animation_preset: captionStyle.preset,
+                            style_config: captionStyle as unknown as Record<string, unknown>,
+                            order_index: idx,
+                          };
+                    })
+                  );
+                  setWordHighlights(nextHighlights);
+                  setDirty(true);
+                }}
+                onAddCaptionAtPlayhead={handleAddCaption}
+                onAutoGenerateCaptions={handleAutoCaptions}
+              />
+            )}
+            {mobileSheet === "Cuts" && (
+              <CutsZoomsPanel
+                plan={currentEditPlan}
+                playhead={playhead}
+                reframing={reframing}
+                onUpdatePlan={(updater) => {
+                  const next = updater(currentEditPlan);
+                  setPlanOverrides((prev) => ({
+                    ...prev,
+                    cuts: next.cuts,
+                    captions: next.captions,
+                    cropKeyframes: next.cropKeyframes,
+                    zooms: next.zooms,
+                  }));
+                  setDirty(true);
+                }}
+              />
+            )}
+            {mobileSheet === "Effects" && (
+              <EffectsLooksPanel
+                plan={currentEditPlan}
+                playhead={playhead}
+                beforeAfter={beforeAfter}
+                onToggleBeforeAfter={() => setBeforeAfter((b) => !b)}
+                aiBusy={aiBusy}
+                onUpdatePlan={(updater) => {
+                  const next = updater(currentEditPlan);
+                  setPlanOverrides((prev) => ({
+                    ...prev,
+                    effects: next.effects,
+                    color: next.color,
+                    transitions: next.transitions,
+                    audio: next.audio,
+                    layout: next.layout,
+                  }));
+                  setDirty(true);
+                }}
+              />
+            )}
+            {mobileSheet === "Text" && (
+              <Button variant="secondary" size="sm" onClick={handleAddTextOverlay} className="w-full">
+                <Type className="h-3.5 w-3.5" /> Add text overlay
+              </Button>
+            )}
+            {mobileSheet === "Styles" && (
+              <div className="grid grid-cols-2 gap-2">
+                {CLIP_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => {
+                      setStyleSlug(tpl.style);
+                      setZoomFx(tpl.zoom);
+                      setDirty(true);
+                    }}
+                    className="rounded-control border border-line bg-canvas p-2.5 text-left"
+                  >
+                    <div className="text-xs font-medium text-ink">{tpl.name}</div>
+                    <div className="font-mono text-[10px] text-lime">{tpl.zoom}x · {tpl.caption}</div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <Modal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} title="Keyboard shortcuts">
