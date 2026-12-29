@@ -369,6 +369,8 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       if (!upRes.ok) {
         return json({ detail: `Storage upload failed (${upRes.status}): ${await upRes.text()}` }, upRes.status);
       }
+      const signedUrl =
+        (await signStorageObject(env, token, "sources", objectPath)) || objectPath;
       const dbRes = await sbFetch(env, "/rest/v1/media_assets", token, {
         method: "POST",
         body: JSON.stringify({
@@ -379,6 +381,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
           storage_path: objectPath,
           file_name: file.name,
           original_filename: file.name,
+          file_url: signedUrl,
           mime_type: file.type || "video/mp4",
           file_size_bytes: file.size,
           duration_seconds: durationSec,
@@ -386,10 +389,9 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       });
       if (!dbRes.ok) return json({ detail: await dbRes.text() }, dbRes.status);
       const inserted = ((await dbRes.json()) as any[])[0];
-      const signedUrl = await signStorageObject(env, token, "sources", objectPath);
       return json({
         ...inserted,
-        original_filename: inserted.file_name,
+        original_filename: inserted.file_name || inserted.original_filename,
         asset_role: "source",
         file_url: signedUrl,
       }, 201);
@@ -430,6 +432,8 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         body: buf,
       });
       if (!upRes.ok) return json({ detail: `Storage upload failed (${upRes.status})` }, upRes.status);
+      const signedUrl =
+        (await signStorageObject(env, token, "sources", objectPath)) || objectPath;
       const dbRes = await sbFetch(env, "/rest/v1/media_assets", token, {
         method: "POST",
         body: JSON.stringify({
@@ -440,16 +444,16 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
           storage_path: objectPath,
           file_name: body.title || "external.mp4",
           original_filename: body.title || "external.mp4",
+          file_url: signedUrl,
           mime_type: ctype.split(";")[0],
           file_size_bytes: buf.byteLength,
         }),
       });
       if (!dbRes.ok) return json({ detail: await dbRes.text() }, dbRes.status);
       const inserted = ((await dbRes.json()) as any[])[0];
-      const signedUrl = await signStorageObject(env, token, "sources", objectPath);
       return json({
         ...inserted,
-        original_filename: inserted.file_name,
+        original_filename: inserted.file_name || inserted.original_filename,
         asset_role: "source",
         file_url: signedUrl,
       }, 201);
