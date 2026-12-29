@@ -1,11 +1,21 @@
 export interface Env {
   ASSETS: { fetch: (req: Request) => Promise<Response> };
   SUPABASE_URL?: string;
+  NEXT_PUBLIC_SUPABASE_URL?: string;
   SUPABASE_ANON_KEY?: string;
+  NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
   GEMINI_API_KEY?: string;
   OPENROUTER_API_KEY?: string;
   NOVITA_API_KEY?: string;
+}
+
+function getSbUrl(env: Env): string {
+  return (env.SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/$/, "");
+}
+
+function getSbKey(env: Env): string {
+  return env.SUPABASE_ANON_KEY || env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || "";
 }
 
 const DEFAULT_STYLES = [
@@ -42,8 +52,8 @@ async function sbFetch(
   token: string | null,
   init: RequestInit = {}
 ): Promise<Response> {
-  const base = (env.SUPABASE_URL || "").replace(/\/$/, "");
-  const key = env.SUPABASE_ANON_KEY || "";
+  const base = getSbUrl(env);
+  const key = getSbKey(env);
   if (!base || !key) {
     throw new Error("SUPABASE_URL / SUPABASE_ANON_KEY not configured on Worker.");
   }
@@ -68,7 +78,7 @@ async function signStorageObject(
   expiresIn = 3600
 ): Promise<string | null> {
   if (!objectPath) return null;
-  const base = (env.SUPABASE_URL || "").replace(/\/$/, "");
+  const base = getSbUrl(env);
   const res = await sbFetch(
     env,
     `/storage/v1/object/sign/${encodeURIComponent(bucket)}/${objectPath
@@ -221,7 +231,7 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
           gemini: Boolean(env.GEMINI_API_KEY),
           openrouter: Boolean(env.OPENROUTER_API_KEY),
           novita: Boolean(env.NOVITA_API_KEY),
-          supabase_configured: Boolean(env.SUPABASE_URL && env.SUPABASE_ANON_KEY),
+          supabase_configured: Boolean(getSbUrl(env) && getSbKey(env)),
         },
       });
     }
@@ -333,9 +343,124 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       }
     }
 
+    // Media upload (multipart form -> Supabase Storage `sources` bucket)
+    if (path === "/api/media/upload" && method === "POST") {
+      if (!token && !env.SUPABASE_SERVICE_ROLE_KEY) {
+        return json({ detail: "Sign in at /login or configure SUPABASE_SERVICE_ROLE_KEY on Worker." }, 401);
+      }
+      const form = await request.formData();
+      const file = form.get("file");
+      const projectId = String(form.get("project_id") || "");
+      const durationSec = Number(form.get("duration_seconds") || 0);
+      if (!(file instanceof File) || !projectId) {
+        return json({ detail: "Missing file or project_id." }, 400);
+      }
+      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+      const objectPath = `uploads/${projectId}/${Date.now()}_${safeName}`;
+      const base = getSbUrl(env);
+      const key = getSbKey(env);
+      const bearer = token || env.SUPABASE_SERVICE_ROLE_KEY || key;
+      const upRes = await fetch(`${base}/storage/v1/object/sources/${objectPath}`, {
+        method: "POST",
+        headers: {
+          apikey: key,
+          Authorization: `Bearer ${bearer}`,
+          "Content-Type": file.type || "video/mp4",
+          "x-upsert": "true",
+        },
+        body: file.stream(),
+      });
+      if (!upRes.ok) {
+        return json({ detail: `Storage upload failed (${upRes.status}): ${await upRes.text()}` }, upRes.status);
+      }
+      const dbRes = await sbFetch(env, "/rest/v1/media_assets", token, {
+        method: "POST",
+        body: JSON.stringify({
+          project_id: projectId,
+          kind: "source",
+          storage_bucket: "sources",
+          storage_path: objectPath,
+          file_name: file.name,
+          mime_type: file.type || "video/mp4",
+          file_size_bytes: file.size,
+          duration_seconds: durationSec,
+        }),
+      });
+      if (!dbRes.ok) return json({ detail: await dbRes.text() }, dbRes.status);
+      const inserted = ((await dbRes.json()) as any[])[0];
+      const signedUrl = await signStorageObject(env, token, "sources", objectPath);
+      return json({
+        ...inserted,
+        original_filename: inserted.file_name,
+        asset_role: "source",
+        file_url: signedUrl,
+      }, 201);
+    }
+
+    // External URL registration (downloads direct video/* streams into Supabase Storage)
+    if (path === "/api/media/external" && method === "POST") {
+      if (!token && !env.SUPABASE_SERVICE_ROLE_KEY) {
+        return json({ detail: "Sign in at /login or configure SUPABASE_SERVICE_ROLE_KEY on Worker." }, 401);
+      }
+      const body = (await request.json()) as any;
+      const sourceUrl = String(body.source_url || "").trim();
+      const projectId = String(body.project_id || "").trim();
+      if (!sourceUrl || !projectId) {
+        return json({ detail: "source_url and project_id are required." }, 400);
+      }
+      const remoteRes = await fetch(sourceUrl, { redirect: "follow" });
+      const ctype = (remoteRes.headers.get("content-type") || "").toLowerCase();
+      if (!remoteRes.ok || !ctype.startsWith("video/")) {
+        return json(
+          {
+            detail:
+              "This URL returned a webpage instead of a direct video file. YouTube/webpage links require yt-dlp on services/api, or upload the MP4/MOV file directly.",
+          },
+          422
+        );
+      }
+      const buf = await remoteRes.arrayBuffer();
+      const objectPath = `uploads/${projectId}/${Date.now()}_external.mp4`;
+      const base = getSbUrl(env);
+      const key = getSbKey(env);
+      const bearer = token || env.SUPABASE_SERVICE_ROLE_KEY || key;
+      const upRes = await fetch(`${base}/storage/v1/object/sources/${objectPath}`, {
+        method: "POST",
+        headers: {
+          apikey: key,
+          Authorization: `Bearer ${bearer}`,
+          "Content-Type": ctype.split(";")[0],
+          "x-upsert": "true",
+        },
+        body: buf,
+      });
+      if (!upRes.ok) return json({ detail: `Storage upload failed (${upRes.status})` }, upRes.status);
+      const dbRes = await sbFetch(env, "/rest/v1/media_assets", token, {
+        method: "POST",
+        body: JSON.stringify({
+          project_id: projectId,
+          kind: "source",
+          storage_bucket: "sources",
+          storage_path: objectPath,
+          file_name: body.title || "external.mp4",
+          mime_type: ctype.split(";")[0],
+          file_size_bytes: buf.byteLength,
+        }),
+      });
+      if (!dbRes.ok) return json({ detail: await dbRes.text() }, dbRes.status);
+      const inserted = ((await dbRes.json()) as any[])[0];
+      const signedUrl = await signStorageObject(env, token, "sources", objectPath);
+      return json({
+        ...inserted,
+        original_filename: inserted.file_name,
+        asset_role: "source",
+        file_url: signedUrl,
+      }, 201);
+    }
+
     // Media list
     if (path === "/api/media" && method === "GET") {
-      if (!token) return json([]);
+      if (!token && !env.SUPABASE_SERVICE_ROLE_KEY) return json([]);
       const res = await sbFetch(env, "/rest/v1/media_assets?order=created_at.desc", token);
       if (!res.ok) return json([]);
       const rows = (await res.json()) as any[];
