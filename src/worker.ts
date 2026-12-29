@@ -374,9 +374,11 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         body: JSON.stringify({
           project_id: projectId,
           kind: "source",
+          asset_role: "source",
           storage_bucket: "sources",
           storage_path: objectPath,
           file_name: file.name,
+          original_filename: file.name,
           mime_type: file.type || "video/mp4",
           file_size_bytes: file.size,
           duration_seconds: durationSec,
@@ -433,9 +435,11 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
         body: JSON.stringify({
           project_id: projectId,
           kind: "source",
+          asset_role: "source",
           storage_bucket: "sources",
           storage_path: objectPath,
           file_name: body.title || "external.mp4",
+          original_filename: body.title || "external.mp4",
           mime_type: ctype.split(";")[0],
           file_size_bytes: buf.byteLength,
         }),
